@@ -10,14 +10,68 @@ import { adjustManagedStock, assertLotExpirationIsNotPast, createManagedLot, get
 import { aggregateProductAvailability } from './stock-aggregation'
 import { acquireIdempotencyRecord, calculateFingerprint, completeIdempotencyRecord, getSingleIdempotencyKey, toPersistableResponseBody } from '../../utils/idempotency'
 import { syncStockProjectionAfterCommit } from './stock-projection/direct-sync'
+import { balanceLocationId, sortLotsByLatestInbound } from './lot-history-order'
+import { archiveExhaustedLot, LOT_ARCHIVED_AUDIT_ACTION, LotArchiveError, prismaLotArchiveRepository } from './lot-archive-service'
+
+import { productionLots } from './production-lots'
 
 const router = Router()
+router.use('/produccion', productionLots)
 
 function parseOptionalDate(value: string | null | undefined): Date | null {
   if (value === undefined || value === null) return null
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) throw new ProductStockAdminConflict('Fecha inválida')
   return date
+}
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ß/g, 'ss')
+    .replace(/æ/g, 'ae')
+    .replace(/œ/g, 'oe')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleUpperCase('es-AR')
+}
+
+function editDistance(left: string, right: string): number {
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex]
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      current.push(Math.min(
+        current[rightIndex - 1]! + 1,
+        previous[rightIndex]! + 1,
+        previous[rightIndex - 1]! + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      ))
+    }
+    for (let index = 0; index < current.length; index += 1) previous[index] = current[index]!
+  }
+  return previous[right.length]!
+}
+
+function productSearchScore(text: string, query: string): number | null {
+  const normalizedText = normalizeSearchText(text)
+  const normalizedQuery = normalizeSearchText(query)
+  if (!normalizedQuery) return 0
+  const terms = normalizedQuery.split(' ').filter(Boolean)
+  if (terms.every((term) => normalizedText.includes(term))) return 0
+
+  const words = normalizedText.split(' ').filter(Boolean)
+  let score = 0
+  for (const term of terms) {
+    const closest = words.reduce((best, word) => Math.min(best, editDistance(term, word)), Number.POSITIVE_INFINITY)
+    // A transposition such as "cristla" is two Levenshtein edits but is still
+    // a common single typing mistake in a product name.
+    const tolerance = term.length >= 6 ? 2 : term.length >= 4 ? 1 : 0
+    if (closest > tolerance) return null
+    score += closest
+  }
+  return score + 1
 }
 
 type MovimientoReferencia = {
@@ -94,7 +148,9 @@ router.get('/', requireApp('ale-bet'), requirePermission('ale-bet', 'productos.r
     const availability = aggregateProductAvailability(producto)
     return {
       ...producto,
-      lotes: availability.lotes,
+      // Los lotes agotados siguen en el historial y pueden reactivarse desde
+      // gestión de stock, pero no forman parte de la vista operativa.
+      lotes: availability.lotes.filter((lote) => lote.stockTotal > 0),
       stock: availability.stockTotal,
       fisico: availability.stockTotal,
       stockTotal: availability.stockTotal,
@@ -114,13 +170,6 @@ router.get('/search', requireApp('ale-bet'), requirePermission('ale-bet', 'produ
   const productos = await prisma.producto.findMany({
     where: {
       activo: true,
-      ...(query ? {
-        OR: [
-          { nombre: { contains: query, mode: 'insensitive' as const } },
-          { lotes: { some: { numero: { contains: query, mode: 'insensitive' as const }, activo: true } } },
-          { AND: [{ sku: { contains: query, mode: 'insensitive' as const } }, { NOT: { sku: { startsWith: 'LOG-' } } }] },
-        ],
-      } : {}),
     },
     include: {
       lotes: {
@@ -132,9 +181,17 @@ router.get('/search', requireApp('ale-bet'), requirePermission('ale-bet', 'produ
       },
     },
     orderBy: { nombre: 'asc' },
-    take: 50,
   })
-  res.json(productos.map((producto) => {
+  const resultados = productos
+    .map((producto) => ({
+      producto,
+      score: productSearchScore(`${producto.nombre} ${producto.sku} ${producto.lotes.map((lote) => lote.numero).join(' ')}`, query),
+    }))
+    .filter((result): result is { producto: typeof productos[number]; score: number } => result.score !== null)
+    .sort((left, right) => left.score - right.score || left.producto.nombre.localeCompare(right.producto.nombre, 'es-AR'))
+    .slice(0, 50)
+
+  res.json(resultados.map(({ producto }) => {
     const availability = aggregateProductAvailability(producto)
     return {
       id: producto.id,
@@ -235,7 +292,6 @@ router.get('/:id/lotes', requireApp('ale-bet'), requirePermission('ale-bet', 'st
 const updateLoteSchema = z.object({
   cajas: z.number().int().min(0).optional(),
   sueltos: z.number().int().min(0).optional(),
-  activo: z.boolean().optional(),
   fechaVencimiento: z.string().datetime().nullable().optional(),
 })
 
@@ -244,6 +300,11 @@ router.put('/:id/lotes/:loteId', requireApp('ale-bet'), requirePermission('ale-b
   const loteId = String(req.params.loteId)
   const user = req.user as JwtPayload
   const parsed = updateLoteSchema.safeParse(req.body)
+
+  if (isRecord(req.body) && Object.prototype.hasOwnProperty.call(req.body, 'activo')) {
+    res.status(400).json({ error: 'El estado del lote se cambia mediante la operación de archivo o un ingreso de stock' })
+    return
+  }
 
   if (!parsed.success) {
     res.status(400).json({ error: 'Datos inválidos', details: parsed.error.flatten() })
@@ -275,9 +336,6 @@ router.put('/:id/lotes/:loteId', requireApp('ale-bet'), requirePermission('ale-b
         _sum: { cantidad: true },
       })
       const reservado = reservas._sum.cantidad ?? 0
-      if (parsed.data.activo === false && reservado > 0) {
-        throw new Error(`STOCK_RESERVATION_DEACTIVATION_CONFLICT:${reservado}`)
-      }
       if (newUnidades < reservado) {
         throw new Error(`STOCK_RESERVATION_CONFLICT:${newUnidades}:${reservado}`)
       }
@@ -299,6 +357,7 @@ router.put('/:id/lotes/:loteId', requireApp('ale-bet'), requirePermission('ale-b
       }
       return { ...result, unidadesPorCaja: lote.unidadesPorCaja }
     })
+    if (parsed.data.fechaVencimiento !== undefined) await syncStockProjectionAfterCommit()
     res.json({ ...updated, unidades: calcularUnidades(updated.cajas, updated.sueltos, updated.unidadesPorCaja) })
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
@@ -313,11 +372,6 @@ router.put('/:id/lotes/:loteId', requireApp('ale-bet'), requirePermission('ale-b
     if (message.startsWith('STOCK_RESERVATION_CONFLICT:')) {
       const [, fisico, reservado] = message.split(':')
       res.status(409).json({ error: `El ajuste dejaría stock físico (${fisico}) por debajo de reservas activas (${reservado})` })
-      return
-    }
-    if (message.startsWith('STOCK_RESERVATION_DEACTIVATION_CONFLICT:')) {
-      const [, reservado] = message.split(':')
-      res.status(409).json({ error: `No se puede desactivar un lote con reservas activas (${reservado})` })
       return
     }
     throw error
@@ -410,13 +464,17 @@ router.get('/:id/stock', requireApp('ale-bet'), requirePermission('ale-bet', 'st
   res.json(result)
 })
 
-router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale-bet', 'stock.history.read'), async (req, res) => {
-  const productoId = String(req.params.id)
+async function getLotesHistorial(user: JwtPayload, filters: { productoId?: string; numero?: string }) {
   const lotes = await prisma.lote.findMany({
-    where: { productoId },
-    orderBy: [{ activo: 'desc' }, { fechaVencimiento: 'asc' }],
+    where: {
+      ...(filters.productoId ? { productoId: filters.productoId } : {}),
+      ...(filters.numero ? { numero: { contains: filters.numero, mode: 'insensitive' as const } } : {}),
+      ...(hasPermission(user, 'ale-bet', 'stock.read.archived') ? {} : { activo: true }),
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
       saldos: { include: { ubicacion: { select: { codigo: true } } } },
+      producto: { select: { nombre: true } },
     },
   })
 
@@ -424,7 +482,7 @@ router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale
   const movimientos = loteIds.length > 0
     ? await prisma.movimientoStock.findMany({
         where: { loteId: { in: loteIds } },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         include: {
           origenUbicacion: { select: { codigo: true, nombre: true } },
           destinoUbicacion: { select: { codigo: true, nombre: true } },
@@ -432,11 +490,31 @@ router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale
       })
     : []
 
-  const userIds = [...new Set(movimientos.map((movimiento) => movimiento.usuarioId))]
+  const archiveAudits = lotes.some((lote) => !lote.activo)
+    ? await prisma.platformAuditoria.findMany({
+        where: {
+          action: LOT_ARCHIVED_AUDIT_ACTION,
+          app: 'ale_bet',
+          ...(filters.productoId ? { next: { path: ['productoId'], equals: filters.productoId } } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { actorId: true, createdAt: true, next: true },
+      })
+    : []
+  const latestArchiveByLot = new Map<string, typeof archiveAudits[number]>()
+  const visibleLotIds = new Set(loteIds)
+  for (const audit of archiveAudits) {
+    if (!isRecord(audit.next) || typeof audit.next.loteId !== 'string' || !visibleLotIds.has(audit.next.loteId) || latestArchiveByLot.has(audit.next.loteId)) continue
+    latestArchiveByLot.set(audit.next.loteId, audit)
+  }
+  const userIds = [...new Set([...movimientos.map((movimiento) => movimiento.usuarioId), ...archiveAudits.map((audit) => audit.actorId).filter((id): id is string => Boolean(id))])]
   const pedidoIds = [...new Set(movimientos.flatMap((movimiento) => [movimiento.pedidoId, movimiento.referencia]).filter((id): id is string => Boolean(id)))]
   const [users, pedidos] = await Promise.all([
     prisma.platformUser.findMany({ where: { id: { in: userIds } }, select: { id: true, nombre: true, email: true } }),
-    prisma.pedido.findMany({ where: { id: { in: pedidoIds } }, select: { id: true, numero: true, cliente: { select: { nombre: true } } } }),
+    prisma.pedido.findMany({ where: { id: { in: pedidoIds } }, select: {
+      id: true, numero: true, estado: true, motivoCancelacion: true,
+      cliente: { select: { nombre: true } },
+    } }),
   ])
   const userById = new Map(users.map((user) => [user.id, user]))
   const pedidoById = new Map(pedidos.map((pedido) => [pedido.id, pedido]))
@@ -449,15 +527,17 @@ router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale
     movimientosByLote.set(mov.loteId, list)
   }
 
-  res.json(lotes.map((lote) => {
+  return sortLotsByLatestInbound(lotes, movimientos).map((lote) => {
+    const archive = lote.activo ? undefined : latestArchiveByLot.get(lote.id)
+    const archiveActor = archive?.actorId ? userById.get(archive.actorId) : undefined
     const stockDeposito = lote.saldos.filter((s) => s.ubicacion.codigo === 'DEPOSITO').reduce((sum, s) => sum + s.cantidad, 0)
     const stockAcondicionado = lote.saldos.filter((s) => s.ubicacion.codigo === 'ACONDICIONADO').reduce((sum, s) => sum + s.cantidad, 0)
     const stockTotal = lote.saldos.reduce((sum, s) => sum + s.cantidad, 0)
     const balanceByLocation = new Map(lote.saldos.map((saldo) => [saldo.ubicacionId, saldo.cantidad]))
-    const loteMovimientos = (movimientosByLote.get(lote.id) ?? []).slice(0, 10).map((movimiento) => {
+    const loteMovimientos = (movimientosByLote.get(lote.id) ?? []).map((movimiento) => {
       const parsed = parseMovimientoReferencia(movimiento.referencia)
       const order = pedidoById.get(movimiento.pedidoId ?? movimiento.referencia ?? '')
-      const locationId = movimiento.origenUbicacionId ?? movimiento.destinoUbicacionId ?? null
+      const locationId = balanceLocationId(movimiento)
       const saldoPosterior = locationId ? balanceByLocation.get(locationId) ?? null : null
       // Walk backward from the current balance so every row can show the
       // amount that remained immediately after that movement.
@@ -468,24 +548,75 @@ router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale
         balanceByLocation.set(locationId, (balanceByLocation.get(locationId) ?? 0) - movimiento.cantidad)
       }
       const user = userById.get(movimiento.usuarioId)
-      const motivoVisible = order
-        ? `Separado para ${order.cliente.nombre} · Pedido ${order.numero}`
-        : parsed.motivo ?? (movimiento.tipo === 'AJUSTE' && movimiento.cantidad < 0 ? 'Descuento local' : null)
+      const motivoVisible = order && movimiento.tipo === 'DEVOLUCION_PEDIDO'
+        ? `Devolución del pedido ${order.numero} de ${order.cliente.nombre}${order.estado === 'CANCELADO' ? ` · Cancelado: ${order.motivoCancelacion?.trim() || 'sin motivo registrado'}` : ''}`
+        : order
+          ? order.cliente.nombre
+          : parsed.motivo ?? (movimiento.tipo === 'TRANSFERENCIA_INTERNA' ? 'Traslado de stock'
+            : movimiento.tipo === 'DEVOLUCION_PEDIDO' ? 'Devolución de pedido registrada'
+              : movimiento.tipo === 'AJUSTE' ? (movimiento.cantidad < 0 ? 'Descuento local' : 'Ingreso') : null)
       return { ...movimiento, ...parsed, usuarioNombre: user?.nombre ?? user?.email ?? 'Usuario no identificado', motivoVisible, saldoPosterior }
     })
 
     return {
       id: lote.id,
+      productoId: lote.productoId,
+      productoNombre: lote.producto.nombre,
       numero: lote.numero,
       fechaProduccion: lote.fechaProduccion,
       fechaVencimiento: lote.fechaVencimiento,
       activo: lote.activo,
+      archivadoAt: archive?.createdAt ?? null,
+      archivadoPor: archive ? (archiveActor?.nombre ?? archiveActor?.email ?? 'Usuario no identificado') : null,
       stockTotal,
       stockDeposito,
       stockAcondicionado,
       movimientos: loteMovimientos,
     }
-  }))
+  })
+}
+
+router.get('/lotes/historial', requireApp('ale-bet'), requirePermission('ale-bet', 'stock.history.read'), async (req, res) => {
+  const parsed = z.object({ numero: z.string().trim().min(2).max(60) }).safeParse(req.query)
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Ingresá al menos 2 caracteres para buscar un lote.' })
+    return
+  }
+  const user = req.user as JwtPayload
+  res.json(await getLotesHistorial(user, { numero: parsed.data.numero }))
+})
+
+router.get('/:id/lotes/historial', requireApp('ale-bet'), requirePermission('ale-bet', 'stock.history.read'), async (req, res) => {
+  const user = req.user as JwtPayload
+  res.json(await getLotesHistorial(user, { productoId: String(req.params.id) }))
+})
+
+router.patch('/:id/stock/lotes/:loteId/archivar', requireApp('ale-bet'), requirePermission('ale-bet', 'stock.lots.adjust'), async (req, res) => {
+  const user = req.user as JwtPayload
+  const key = getSingleIdempotencyKey(req.rawHeaders)
+  if (!key) { res.status(400).json({ error: 'Idempotency-Key requerido' }); return }
+
+  const productoId = String(req.params.id)
+  const loteId = String(req.params.loteId)
+  const scope = 'ale-bet.producto.lote-archivar'
+  const fingerprint = calculateFingerprint('PATCH', scope, loteId, { productoId, loteId })
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const acquired = await acquireIdempotencyRecord(tx, user.sub, scope, key, fingerprint)
+      if (acquired.type === 'REPLAY') return { replay: true, body: acquired.body }
+      const body = await archiveExhaustedLot(prismaLotArchiveRepository(tx), { productoId, loteId, actorId: user.sub, causeId: key })
+      await completeIdempotencyRecord(tx, acquired.id, 200, toPersistableResponseBody(body))
+      return { replay: false, body }
+    })
+    if (!result.replay) await syncStockProjectionAfterCommit()
+    res.json(result.body)
+  } catch (error) {
+    if (error instanceof LotArchiveError) {
+      res.status(error.code === 'NOT_FOUND' ? 404 : 409).json({ error: error.message, code: error.code })
+      return
+    }
+    throw error
+  }
 })
 
 router.post('/:id/stock/lotes', requireApp('ale-bet'), requirePermission('ale-bet', 'stock.lots.create'), async (req, res) => {

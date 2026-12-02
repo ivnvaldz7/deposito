@@ -42,7 +42,7 @@ router.get('/stats', authenticate, requirePermission('deposito', 'dashboard.read
       prisma.inventarioEtiqueta.count(),
       prisma.inventarioEtiqueta.count({ where: { cantidad: 0 } }),
       prisma.inventarioFrasco.count(),
-      prisma.inventarioFrasco.count({ where: { cantidadCajas: 0 } }),
+      prisma.inventarioFrasco.count({ where: { total: 0 } }),
       prisma.movimiento.count({ where: { createdAt: { gte: todayStart } } }),
       prisma.movimiento.findMany({
         take: 10,
@@ -50,22 +50,22 @@ router.get('/stats', authenticate, requirePermission('deposito', 'dashboard.read
         include: { user: { select: { name: true } } },
       }),
       prisma.inventarioDroga.findMany({
-        where: {},
+        where: { cantidad: { gt: 0 } },
         orderBy: [{ cantidad: 'asc' }, { nombre: 'asc' }],
         select: { id: true, nombre: true, lote: true, cantidad: true, producto: { select: { stockMinimo: true } } },
       }),
       prisma.inventarioEstuche.findMany({
-        where: {},
+        where: { cantidad: { gt: 0 } },
         orderBy: [{ cantidad: 'asc' }, { mercado: 'asc' }, { articulo: 'asc' }],
         select: { id: true, articulo: true, mercado: true, cantidad: true, producto: { select: { stockMinimo: true } } },
       }),
       prisma.inventarioEtiqueta.findMany({
-        where: {},
+        where: { cantidad: { gt: 0 } },
         orderBy: [{ cantidad: 'asc' }, { mercado: 'asc' }, { articulo: 'asc' }],
         select: { id: true, articulo: true, mercado: true, cantidad: true, producto: { select: { stockMinimo: true } } },
       }),
       prisma.inventarioFrasco.findMany({
-        where: {},
+        where: { total: { gt: 0 } },
         orderBy: [{ cantidadCajas: 'asc' }, { articulo: 'asc' }],
         select: {
           id: true,
@@ -89,7 +89,7 @@ router.get('/stats', authenticate, requirePermission('deposito', 'dashboard.read
     const stockBajo = stockBajoCandidates.filter((item) => isStockBajo(item.cantidad, item.producto?.stockMinimo))
     const stockBajoEstuches = stockBajoEstuchesCandidates.filter((item) => isStockBajo(item.cantidad, item.producto?.stockMinimo))
     const stockBajoEtiquetas = stockBajoEtiquetasCandidates.filter((item) => isStockBajo(item.cantidad, item.producto?.stockMinimo))
-    const stockBajoFrascos = stockBajoFrascosCandidates.filter((item) => isStockBajo(item.cantidadCajas, item.producto?.stockMinimo))
+    const stockBajoFrascos = stockBajoFrascosCandidates.filter((item) => isStockBajo(item.total, item.producto?.stockMinimo))
 
     res.json({
       totalDrogas,

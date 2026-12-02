@@ -16,7 +16,6 @@ const allowedOrigins = [
   'http://localhost:5178',
   'http://localhost:5179',
   'http://localhost:5180',
-  'https://deposito-client.vercel.app',
   process.env.FRONTEND_URL,
 ].filter(Boolean)
 

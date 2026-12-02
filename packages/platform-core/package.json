@@ -16,6 +16,14 @@
       "import": "./dist/auth/permissions.js",
       "require": "./dist/auth/permissions.js",
       "default": "./dist/auth/permissions.js"
+    },
+    "./lot-prefix": {
+      "types": "./dist/ale-bet/lot-prefix.d.ts",
+      "browser": "./src/ale-bet/lot-prefix.ts",
+      "node": "./dist/ale-bet/lot-prefix.js",
+      "import": "./dist/ale-bet/lot-prefix.js",
+      "require": "./dist/ale-bet/lot-prefix.js",
+      "default": "./dist/ale-bet/lot-prefix.js"
     }
   },
   "scripts": {

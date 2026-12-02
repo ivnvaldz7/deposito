@@ -17,6 +17,11 @@ const migrationNames = [
   '20260812143000_enforce_estuche_canonical_market', '20260812160000_add_etiqueta_catalog_sequence',
   '20260813102000_add_export_etiqueta_catalog_sequences', '20260813102500_sync_export_etiqueta_catalog_sequences',
   '20260813130000_add_frasco_catalog_sequence', '20260813133000_preserve_legacy_frasco_identity',
+  '20260824140000_centralize_deposito_stock_minimo',
+  '20260923143000_frascos_total_unidades_con_cajas_completas',
+  '20260923150000_frascos_check_individual_constraints',
+  '20261023130000_frascos_stock_minimo_unidades',
+  '20261026103000_frascos_unidades_sueltas_y_contenido_nominal',
 ]
 const protectedCodes = Array.from({ length: 21 }, (_, index) => `ENV${String(index + 63).padStart(3, '0')}`)
 const legacyId = 'cleanup-legacy'
@@ -70,8 +75,36 @@ describe('catalog cleanup physical PostgreSQL contract', () => {
   }, 30000)
 
   afterAll(async () => {
-    await db.$disconnect(); await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(databaseName)} WITH (FORCE)`); await admin.end()
-  })
+    const errores: string[] = []
+    try {
+      if (db) {
+        const started = Date.now()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            db.$disconnect(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Prisma disconnect superó 15 s')), 15000) }),
+          ])
+        } catch (error) { errores.push(error instanceof Error ? error.message : String(error)) }
+        finally {
+          if (timer) clearTimeout(timer)
+          console.info(`[Integration cleanup] Prisma disconnect ${Date.now() - started} ms`)
+        }
+      }
+    } finally {
+      try {
+        if (admin && databaseName) {
+          const started = Date.now()
+          await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(databaseName)} WITH (FORCE)`)
+          const remaining = await admin.query<{ exists: boolean }>('SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1) AS exists', [databaseName])
+          if (remaining.rows[0]?.exists) errores.push('La base de ensayo sigue presente después de DROP DATABASE')
+          console.info(`[Integration cleanup] DROP DATABASE ${Date.now() - started} ms; exists=${remaining.rows[0]?.exists ?? 'unknown'}`)
+        } else if (databaseName) errores.push('No hay conexión admin para borrar la base de ensayo')
+      } catch (error) { errores.push(error instanceof Error ? error.message : String(error)) }
+      finally { if (admin) await admin.end() }
+    }
+    if (errores.length) throw new Error(`Limpieza física de catálogo incompleta: ${errores.join('; ')}`)
+  }, 120000)
 
   it('rolls back a forced delete failure, then deletes only the allowlist and replays without writes', async () => {
     const triggerClient = new Client({ connectionString: databaseUrl }); await triggerClient.connect()

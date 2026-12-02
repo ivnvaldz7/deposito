@@ -169,7 +169,7 @@ function projectedLots(product: SourceProduct, locationId: string): LotQuantity[
 
 function formatDate(value: Date | null): string {
   if (!value) return 'SIN VTO'
-  return new Intl.DateTimeFormat('es-AR', { timeZone: 'UTC' }).format(value)
+  return `${String(value.getUTCMonth() + 1).padStart(2, '0')}/${String(value.getUTCFullYear()).slice(-2)}`
 }
 
 function formatUpdatedAt(value: Date): string {
@@ -198,6 +198,7 @@ export function buildStockProjectionSnapshot(source: StockProjectionSource, upda
 
   return {
     productoTerminado: projectTable(visibleProducts, locationIds.DEPOSITO, updatedAt),
-    sinAcondicionar: projectTable(visibleProducts, locationIds.ACONDICIONADO, updatedAt),
+    sinAcondicionar: projectTable(visibleProducts, locationIds.ACONDICIONADO, updatedAt)
+      .filter((row) => row.total > 0),
   }
 }

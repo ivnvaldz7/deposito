@@ -8,6 +8,7 @@ import { toast } from '@/lib/toast'
 import { BottomSheet } from '../components/BottomSheet'
 
 import { usePermission } from '@/lib/permissions'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 interface TransportistaFormState {
   nombre: string
@@ -139,10 +140,11 @@ export default function TransportistasPage() {
     )
   }
 
-  const q = busqueda.trim().toLowerCase()
-  const filtrados = q
-    ? transportistas.filter((t) => t.nombre.toLowerCase().includes(q))
-    : transportistas
+  const filtrados = findApproximateMatches(
+    transportistas,
+    busqueda,
+    (transportista) => `${transportista.nombre} ${transportista.direccion ?? ''}`,
+  ).matches
 
   function abrirNuevo() {
     setModal('nuevo')

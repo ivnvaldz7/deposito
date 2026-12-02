@@ -33,7 +33,7 @@ export function GlassCard({
       className={cn(
         'bg-surface-container-high rounded-xl p-lg relative overflow-hidden',
         variantStyles[variant],
-        hover && 'group transition-colors duration-300',
+        hover && 'group motion-surface',
         className,
       )}
     >

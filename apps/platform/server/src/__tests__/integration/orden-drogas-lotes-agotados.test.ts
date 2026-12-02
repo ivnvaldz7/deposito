@@ -96,7 +96,7 @@ describe('orden de drogas elimina solo lotes agotados — PostgreSQL integration
       .post(`/api/deposito/ordenes/${orderId}/aprobar`)
       .set('Authorization', authorization)
     expect(response.status, JSON.stringify(response.body)).toBe(200)
-    expect(response.body.estado).toBe('aprobada')
+    expect(response.body.orden.estado).toBe('aprobada')
     expect(await db.depositoProducto.findUnique({ where: { id: productId } })).not.toBeNull()
     expect(await db.ordenProduccion.findUnique({ where: { id: orderId } })).toMatchObject({ estado: 'aprobada', cantidad })
 
@@ -110,14 +110,14 @@ describe('orden de drogas elimina solo lotes agotados — PostgreSQL integration
     return { orderId, movements }
   }
 
-  it('elimina el lote consumido por completo y conserva catálogo, movimiento y orden', async () => {
+  it('conserva el lote agotado con saldo cero para trazabilidad y lo oculta del listado operativo', async () => {
     const name = `Droga agotada ${crypto.randomUUID()}`
     const product = await createDrug(name)
     await db.inventarioDroga.create({ data: { productoId: product.id, nombre: name, lote: '122052', cantidad: 25 } })
 
     const { orderId, movements } = await approve(product.id, name, 25)
 
-    expect(await db.inventarioDroga.count({ where: { productoId: product.id } })).toBe(0)
+    expect(await db.inventarioDroga.findFirst({ where: { productoId: product.id } })).toMatchObject({ lote: '122052', cantidad: 0 })
     expect(await db.depositoProducto.findUnique({ where: { id: product.id } })).not.toBeNull()
     expect(await db.ordenProduccion.findUnique({ where: { id: orderId } })).toMatchObject({ estado: 'aprobada', cantidad: 25 })
     expect(movements).toHaveLength(1)
@@ -144,7 +144,7 @@ describe('orden de drogas elimina solo lotes agotados — PostgreSQL integration
     expect(movements[0]?.cantidad).toBe(-25)
   })
 
-  it('aplica FIFO y elimina solo el primer lote agotado', async () => {
+  it('aplica FIFO y conserva el primer lote agotado con saldo cero', async () => {
     const name = `Droga FIFO ${crypto.randomUUID()}`
     const product = await createDrug(name)
     await db.inventarioDroga.createMany({ data: [
@@ -154,7 +154,8 @@ describe('orden de drogas elimina solo lotes agotados — PostgreSQL integration
 
     const { movements } = await approve(product.id, name, 15)
 
-    await expect(db.inventarioDroga.findMany({ where: { productoId: product.id } })).resolves.toMatchObject([
+    await expect(db.inventarioDroga.findMany({ where: { productoId: product.id }, orderBy: { lote: 'asc' } })).resolves.toMatchObject([
+      { lote: 'A', cantidad: 0 },
       { lote: 'B', cantidad: 15 },
     ])
     expect(movements.map((movement) => ({ lote: movement.lote, cantidad: movement.cantidad }))).toEqual([

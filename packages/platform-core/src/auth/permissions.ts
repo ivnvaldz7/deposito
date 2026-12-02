@@ -28,7 +28,7 @@ export type DepositoPermission =
   | 'ingresos.create'
   | 'movimientos.read'
   | 'pendientes.read' | 'pendientes.manage'
-  | 'ordenes.read' | 'ordenes.create' | 'ordenes.approve'
+  | 'ordenes.read' | 'ordenes.create' | 'ordenes.approve' | 'ordenes.adjust'
   | 'ordenes.execute' | 'ordenes.reject' | 'ordenes.complete'
   | 'productos_catalogo.read' | 'productos_catalogo.manage' | 'productos_catalogo.import'
   | 'metricas.read' | 'metricas.export.pdf' | 'metricas.productos.read'
@@ -73,7 +73,7 @@ export const PERMISSIONS: Record<AppPermissionKey, readonly string[]> = {
     'ingresos.create',
     'movimientos.read',
     'pendientes.read', 'pendientes.manage',
-    'ordenes.read', 'ordenes.create', 'ordenes.approve',
+    'ordenes.read', 'ordenes.create', 'ordenes.approve', 'ordenes.adjust',
     'ordenes.execute', 'ordenes.reject', 'ordenes.complete',
     'productos_catalogo.read', 'productos_catalogo.manage', 'productos_catalogo.import',
     'metricas.read', 'metricas.export.pdf', 'metricas.productos.read',

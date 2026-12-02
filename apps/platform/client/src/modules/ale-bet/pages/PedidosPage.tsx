@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { roleHasPermission } from '@platform/core/permissions'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronRight, FileText, Plus } from 'lucide-react'
-import { type Pedido, type PedidoEstado } from '../lib/api'
+import { ChevronRight, FileText, Plus, Printer } from 'lucide-react'
+import { type PedidoBandeja, type PedidoEstado } from '../lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { can } from '@/lib/permissions'
 import { Badge } from '@/components/ui/Badge'
@@ -14,7 +14,8 @@ import {
   esPedidoAutomation,
   pedidoClientePendiente,
 } from '../lib/estados'
-import { usePedidos } from '../queries'
+import { usePedidosBandeja } from '../queries'
+import { ShippingLabelsDialog, type ShippingLabelOrder } from '../components/ShippingLabelsDialog'
 
 const FILTROS: Array<{ valor: PedidoEstado | ''; etiqueta: string }> = [
   { valor: '', etiqueta: 'Todos' },
@@ -34,7 +35,7 @@ function porCreadoDesc(a: { createdAt: string }, b: { createdAt: string }): numb
   return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
 }
 
-function rankBandeja(pedido: Pedido, rol: string, userId: string): number {
+function rankBandeja(pedido: PedidoBandeja, rol: string, userId: string): number {
   const propioEnArmado = pedido.estado === 'EN_ARMADO' && (roleHasPermission('ale-bet', rol, 'pedidos.take') || esArmadorAsignado(pedido, userId))
   if (propioEnArmado) return 0.5
   return ESTADO_META[pedido.estado].priority
@@ -48,11 +49,12 @@ function formatFecha(dateString: string): string {
 }
 
 interface PedidoCardProps {
-  pedido: Pedido
+  pedido: PedidoBandeja
   onAbrir: () => void
+  onImprimirEtiquetas: (pedido: ShippingLabelOrder) => void
 }
 
-function PedidoCard({ pedido, onAbrir }: PedidoCardProps) {
+function PedidoCard({ pedido, onAbrir, onImprimirEtiquetas }: PedidoCardProps) {
   const meta = ESTADO_META[pedido.estado]
   const remitoVigente = Boolean(pedido.remitos?.some((r) => r.estado === 'VIGENTE'))
   const clientePendiente = pedidoClientePendiente(pedido)
@@ -125,6 +127,20 @@ function PedidoCard({ pedido, onAbrir }: PedidoCardProps) {
             </div>
           )}
         </div>
+        {senalOperativa === 'Stock descontado' && (
+          <button
+            type="button"
+            aria-label={`Imprimir etiquetas de ${pedido.cliente.nombre}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onImprimirEtiquetas(pedido)
+            }}
+            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-primary/35 px-2 font-body text-[12px] font-semibold text-primary transition hover:bg-primary/10"
+          >
+            <Printer size={14} aria-hidden="true" />
+            Etiquetas
+          </button>
+        )}
         <ChevronRight
           size={18}
           className="shrink-0 text-on-surface-variant transition-colors"
@@ -141,6 +157,7 @@ export default function PedidosPage() {
   const userId = user?.sub ?? ''
   const esFacturacion = rol === 'facturacion'
   const puedeCrearPedidos = can(user, 'ale-bet', 'pedidos.create') && !esFacturacion
+  const [shippingLabelOrder, setShippingLabelOrder] = useState<ShippingLabelOrder | null>(null)
 
   const armadorFiltros = [
     { valor: '', etiqueta: 'Todos' },
@@ -150,7 +167,16 @@ export default function PedidosPage() {
   ] as const
 
 
-  const { data: pedidos = [], isLoading, error } = usePedidos(esFacturacion ? { bandeja: 'FACTURACION' } : undefined)
+  const {
+    data,
+    isLoading,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = usePedidosBandeja(esFacturacion ? { bandeja: 'FACTURACION' } : undefined)
+
+  const pedidos = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data])
 
   useEffect(() => {
     const id = (location.state as { openPedidoId?: string } | null)?.openPedidoId
@@ -237,11 +263,31 @@ export default function PedidosPage() {
               key={p.id}
               pedido={p}
               onAbrir={() => navigate(`/ale-bet/pedidos/${p.id}`)}
+              onImprimirEtiquetas={setShippingLabelOrder}
             />
           ))}
         </div>
       )}
 
+      {hasNextPage && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => { void fetchNextPage() }}
+            disabled={isFetchingNextPage}
+            className="min-h-11 rounded-xl border border-primary/40 px-4 font-body text-[13px] font-semibold text-primary transition hover:bg-primary/10 disabled:cursor-wait disabled:opacity-60"
+          >
+            {isFetchingNextPage ? 'Cargando pedidos...' : 'Cargar más pedidos'}
+          </button>
+        </div>
+      )}
+
+      {shippingLabelOrder && (
+        <ShippingLabelsDialog
+          order={shippingLabelOrder}
+          onClose={() => setShippingLabelOrder(null)}
+        />
+      )}
     </div>
   )
 }

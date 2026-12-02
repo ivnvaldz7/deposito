@@ -1,0 +1,88 @@
+.app-selector {
+  --home-bg: var(--color-surface);
+  --home-text: var(--color-on-surface);
+  --home-muted: var(--color-on-surface-variant);
+  --home-border: var(--color-outline-variant);
+  --home-logo: var(--color-primary);
+  --home-panel: var(--color-surface-container-high);
+  --home-panel-hover: var(--color-surface-container-highest);
+  --home-ink: var(--color-primary);
+  min-height: 100dvh;
+  background: var(--home-bg);
+  color: var(--home-text);
+}
+.app-selector__frame { max-width: 1120px; margin: auto; padding: 0 clamp(20px, 5vw, 56px) 32px; }
+.app-selector__brand {
+  display: flex; align-items: center; gap: 10px; height: 84px;
+  border-bottom: 1px solid var(--home-border); font-size: 24px; font-weight: 650; letter-spacing: -.045em;
+}
+.app-selector__logo {
+  width: 43px; height: 36px; background: var(--home-logo);
+  mask: url('./logo-alebet.png') center / contain no-repeat;
+}
+.app-selector h1 { margin: 29px 0 23px; font-size: clamp(34px, 4.2vw, 47px); line-height: 1.08; letter-spacing: -.05em; }
+.app-selector__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.app-selector__grid:has(> :only-child), .app-selector__grid:has(> [data-app=admin]:nth-child(2)) { grid-template-columns: 1fr; }
+.app-selector__card {
+  --ink: var(--home-ink);
+  position: relative; isolation: isolate; overflow: hidden; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-width: 0; min-height: 172px; padding: 34px 23px 22px;
+  border: 1px solid var(--home-border); border-radius: 14px; text-align: left;
+  background: var(--home-panel);
+}
+.app-selector__card:not([data-app="admin"])::before {
+  content: ''; pointer-events: none; position: absolute; z-index: -1; inset: 0 0 auto auto;
+  width: 65%; height: 80%; opacity: .16;
+  background: radial-gradient(circle, var(--ink) .85px, transparent 1px) 0 0 / 12px 12px;
+  mask-image: linear-gradient(220deg, black 4%, transparent 75%);
+}
+.app-selector__copy strong, .app-selector__copy span { display: block; }
+.app-selector__copy strong { font-size: 32px; line-height: 1.15; letter-spacing: -.045em; font-weight: 620; }
+.app-selector__copy span { margin-top: 4px; color: var(--home-muted); font-size: 14px; line-height: 1.45; }
+.app-selector__symbol { flex: none; width: 78px; height: 78px; color: var(--ink); opacity: .67; margin-top: 12px; }
+.app-selector__arrow { display: grid; place-items: center; width: 31px; height: 31px; border: 1px solid var(--home-border); border-radius: 50%; color: var(--ink); }
+.app-selector__card:not([data-app="admin"]) .app-selector__arrow { position: absolute; top: 12px; right: 12px; }
+.app-selector__card[data-app="admin"] { grid-column: 1 / -1; min-height: 65px; padding: 12px 17px; background: var(--home-panel); }
+.app-selector__card[data-app="admin"] strong { font-size: 18px; }
+.app-selector__card[data-app="admin"] .app-selector__symbol { width: 24px; height: 24px; margin: 0 0 0 auto; color: var(--home-muted); opacity: 1; }
+.app-selector__card:hover {
+  border-color: color-mix(in srgb, var(--home-ink) 42%, var(--home-border));
+  background: var(--home-panel-hover);
+}
+.app-selector__card:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+@media (any-hover: hover) and (prefers-reduced-motion: no-preference) {
+  .app-selector__card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(ellipse 240px 170px at calc(var(--pointer-x, .5) * 100%) calc(var(--pointer-y, .5) * 100%),
+      color-mix(in srgb, var(--ink) 16%, transparent), transparent);
+    opacity: 0;
+    transition: opacity 180ms ease-out;
+  }
+  .app-selector__symbol {
+    transition: transform 180ms ease-out, opacity 180ms ease-out;
+  }
+  .app-selector__card[data-tracking]:hover::after,
+  .app-selector__card[data-tracking]:hover .app-selector__symbol {
+    opacity: 1;
+  }
+  .app-selector__card[data-tracking]:hover .app-selector__symbol {
+    transform: perspective(420px)
+      translate(calc((var(--pointer-x) - .5) * 10px), calc((var(--pointer-y) - .5) * 6px))
+      rotateY(calc((var(--pointer-x) - .5) * 14deg))
+      rotateX(calc((.5 - var(--pointer-y)) * 10deg));
+  }
+}
+@media (max-width: 650px) {
+  .app-selector__brand { height: 69px; }
+  .app-selector__grid { grid-template-columns: 1fr; }
+  .app-selector__card { min-height: 116px; padding: 15px 19px; }
+  .app-selector__symbol { width: 48px; height: 48px; margin-top: 18px; }
+  .app-selector__copy strong { font-size: 25px; }
+  .app-selector__copy span { font-size: 13px; }
+  .app-selector__card:not([data-app="admin"]) .app-selector__arrow { width: 25px; height: 25px; top: 8px; right: 9px; }
+}

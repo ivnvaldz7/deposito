@@ -80,4 +80,41 @@ describe('ProductoSelector', () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
     })
   })
+
+  it('finds a product name even when the search omits its accent', async () => {
+    vi.mocked(api.get).mockResolvedValue([
+      {
+        id: '550e8400-e29b-41d4-a716-446655440011',
+        nombreBase: 'CÓNICO CRISTAL',
+        nombreCompleto: 'CÓNICO CRISTAL',
+        volumen: null,
+        unidad: null,
+        variante: null,
+        codigo: 'ENV101',
+        categoria: 'frasco',
+        presentacion: 120,
+        activo: true,
+        estado: 'ACTIVO',
+        mercadosHabilitados: [],
+      },
+    ])
+    const previousRequests = vi.mocked(api.get).mock.calls.length
+    render(
+      <ProductoSelector
+        categoria="frasco"
+        displayValue=""
+        onChange={() => undefined}
+      />,
+    )
+
+    const input = screen.getByPlaceholderText('Buscá un frasco del catálogo...')
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(previousRequests + 1))
+    await waitFor(() => {
+      fireEvent.focus(input)
+      expect(screen.getByRole('option')).toBeInTheDocument()
+    })
+    fireEvent.change(input, { target: { value: 'CONICO CRISTAL' } })
+
+    expect(await screen.findByText('CÓNICO CRISTAL')).toBeInTheDocument()
+  })
 })

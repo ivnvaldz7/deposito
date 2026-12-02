@@ -6,6 +6,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useActualizarRemitoConfiguracion, useClientes, useCreateCliente, useRemitoConfiguracion, useTransportistas, useUpdateCliente } from '../queries'
 import { toast } from '@/lib/toast'
 import { BottomSheet } from '../components/BottomSheet'
+import { ApiError } from '@/lib/api-client'
+import { findApproximateMatches } from '@/lib/approximate-search'
 interface ClienteFormState {
   nombre: string
   contacto: string
@@ -37,6 +39,13 @@ type ModalEstado = 'nuevo' | { cliente: Cliente } | null
 function cuitValido(cuit: string): boolean {
   const t = cuit.trim()
   return t === '' || /^\d{11}$/.test(t)
+}
+
+function mensajeErrorGuardado(error: unknown): string {
+  if (error instanceof ApiError && error.status === 401) {
+    return 'La sesión venció o se reinició el servidor. Volvé a ingresar para guardar los cambios.'
+  }
+  return error instanceof Error ? error.message : 'Error al guardar'
 }
 
 function estadoBadge(estado: Cliente['estado']) {
@@ -272,11 +281,12 @@ export default function ClientesPage() {
   const puedeEditar = can(user, 'ale-bet', 'clientes.update')
   const puedeConfigurarRemitos = can(user, 'ale-bet', 'remitos.create')
 
-  const { data: clientes = [], isLoading, error } = useClientes()
+  const { data: clientes = [], isLoading, error } = useClientes(true)
   const createMutation = useCreateCliente()
   const updateMutation = useUpdateCliente()
 
   const [busqueda, setBusqueda] = useState('')
+  const [filtroActivo, setFiltroActivo] = useState('todos')
   const [modal, setModal] = useState<ModalEstado>(null)
   const [form, setForm] = useState<ClienteFormState>(FORM_VACIO)
   const [formError, setFormError] = useState<string | null>(null)
@@ -285,14 +295,14 @@ export default function ClientesPage() {
   const [ejecutando, setEjecutando] = useState(false)
   const { data: transportistas = [] } = useTransportistas({ enabled: puedeEditar && modal !== null })
 
-  const pendientes = clientes.filter((c) => c.estado === 'PENDIENTE_CLIENTE')
-  const validados = clientes.filter((c) => c.estado === 'VALIDADO')
-  const q = busqueda.trim().toLowerCase()
-  const filtrados = q
-    ? validados.filter(
-        (c) => c.nombre.toLowerCase().includes(q) || (c.contacto?.toLowerCase().includes(q) ?? false),
-      )
-    : validados
+  const clientesVisibles = clientes.filter((c) => filtroActivo === 'todos' || c.activo === (filtroActivo === 'activos'))
+  const pendientes = findApproximateMatches(clientesVisibles.filter((c) => c.estado === 'PENDIENTE_CLIENTE'), busqueda, (c) => `${c.nombre} ${c.contacto ?? ''} ${c.referencia ?? ''}`).matches
+  const validados = clientesVisibles.filter((c) => c.estado === 'VALIDADO')
+  const filtrados = findApproximateMatches(
+    validados,
+    busqueda,
+    (cliente) => `${cliente.nombre} ${cliente.contacto ?? ''} ${cliente.referencia ?? ''}`,
+  ).matches
 
   function abrirNuevo() {
     setModal('nuevo')
@@ -375,7 +385,9 @@ export default function ClientesPage() {
       }
       cerrarModal()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al guardar')
+      const mensaje = mensajeErrorGuardado(e)
+      setFormError(mensaje)
+      toast.error(mensaje)
     } finally {
       setGuardando(false)
     }
@@ -417,6 +429,7 @@ export default function ClientesPage() {
 
       <RemitoConfigurationCard enabled={puedeConfigurarRemitos} />
 
+      <div className="flex flex-wrap gap-3">
       <input
         type="text"
         placeholder="Buscar por nombre o contacto..."
@@ -424,6 +437,12 @@ export default function ClientesPage() {
         onChange={(e) => setBusqueda(e.target.value)}
         className="input-field max-w-sm"
       />
+      <select aria-label="Estado de actividad" value={filtroActivo} onChange={(e) => setFiltroActivo(e.target.value)} className="input-field max-w-sm">
+        <option value="todos">Todos los clientes</option>
+        <option value="activos">Activos</option>
+        <option value="inactivos">Inactivos</option>
+      </select>
+      </div>
 
       {pendientes.length > 0 && (
         <section data-testid="clientes-pendientes" className="rounded-2xl border border-warning/40 bg-warning/10 p-4">
@@ -452,6 +471,7 @@ export default function ClientesPage() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {estadoBadge(c.estado)}
+                  {!c.activo && <Badge variant="default">Inactivo</Badge>}
                   {puedeEditar && (
                     <button
                       type="button"
@@ -559,7 +579,7 @@ export default function ClientesPage() {
             </h2>
             <p className="mt-2 font-body text-[13px] leading-relaxed text-on-surface-variant">
               {confirmar.activo
-                ? `Se desactivará a ${confirmar.nombre}. Dejará de aparecer en la lista y en nuevas búsquedas.`
+                ? `Se desactivará a ${confirmar.nombre}. Dejará de aparecer al crear pedidos, pero seguirá visible en Clientes como inactivo.`
                 : `Se volverá a activar a ${confirmar.nombre}.`}
             </p>
             <div className="mt-5 flex justify-end gap-3">

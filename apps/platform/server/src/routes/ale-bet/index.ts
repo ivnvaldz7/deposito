@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import productosRoutes from './productos'
 import pedidosRoutes from './pedidos'
+import duplicateOrderRoutes from './duplicate-order-routes'
 import clientesRoutes from './clientes'
 import stockRoutes from './stock'
 import dashboardRoutes from './dashboard'
@@ -22,6 +23,7 @@ export function createAleBetRoutes(options: AleBetRouteOptions = {}): Router {
 
   router.use('/productos', productosRoutes)
   router.use('/pedidos', pedidosRoutes)
+  router.use('/pedidos', duplicateOrderRoutes)
   router.use('/clientes', clientesRoutes)
   router.use('/stock', stockRoutes)
   router.use('/dashboard', dashboardRoutes)

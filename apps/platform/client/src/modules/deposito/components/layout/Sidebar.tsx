@@ -9,6 +9,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { can } from '@/lib/permissions'
 import { AppSidebarLayout, SidebarNavItem } from '@/components/layout/AppSidebar'
 import type { NavItemDef } from '@/components/layout/AppSidebar'
+import { cn } from '@/lib/utils'
 
 const navItems: NavItemDef[] = [
   { path: '/deposito/dashboard',   label: 'Dashboard',   icon: LayoutDashboard },
@@ -20,7 +21,7 @@ const navItems: NavItemDef[] = [
   { path: '/deposito/drogas',      label: 'Drogas',       icon: FlaskConical },
   { path: '/deposito/materiales-empaque', label: 'Material de empaque', icon: Package },
   { path: '/deposito/movimientos', label: 'Movimientos',  icon: ArrowLeftRight },
-  { path: '/deposito/pendientes', label: 'ZEROX', icon: ArrowLeftRight },
+  { path: '/deposito/pendientes', label: 'Proveedores', icon: ArrowLeftRight },
   { path: '/deposito/productos',   label: 'Productos',    icon: Package },
   { path: '/deposito/ordenes/archivadas', label: 'Órdenes archivadas', icon: BookOpen },
   { path: '/deposito/metricas', label: 'Métricas', icon: BarChart2 },
@@ -79,44 +80,21 @@ export function Sidebar() {
 
   const mobileNav = (
     <>
-      {moreOpen && (
-        <div className="absolute bottom-full left-0 right-0 border-t border-white/10 bg-surface-container-low px-3 pb-3 pt-3 shadow-float">
-          <div className="mx-auto grid max-w-md grid-cols-2 gap-2">
-            {moreItems.map(({ path, label, icon: Icon }) => (
-              <NavLink
-                key={path}
-                to={path}
-                onClick={() => setMoreOpen(false)}
-                className={({ isActive }) => `flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${isActive ? 'border-primary/50 bg-primary/10 text-primary' : 'border-white/10 bg-surface-container-high text-on-surface-variant'}`}
-              >
-                <Icon size={17} />
-                <span className="truncate">{label}</span>
-              </NavLink>
-            ))}
-            <button type="button" onClick={() => navigate('/app-selector')} className="flex min-h-11 items-center gap-2 rounded-lg border border-white/10 bg-surface-container-high px-3 py-2 text-left text-sm font-medium text-on-surface-variant">
-              <ArrowLeftRight size={17} /> Cambiar módulo
-            </button>
-            <button type="button" onClick={handleLogout} className="flex min-h-11 items-center gap-2 rounded-lg border border-error/20 bg-error/5 px-3 py-2 text-left text-sm font-medium text-error">
-              <LogOut size={17} /> Cerrar sesión
-            </button>
-          </div>
-        </div>
-      )}
       {mobileItems.map(({ path, label, icon: Icon }) => (
-        <NavLink key={path} to={path} onClick={() => setMoreOpen(false)} className={({ isActive }) => `flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 text-[10px] font-medium transition-colors ${isActive ? 'text-primary' : 'text-on-surface-variant'}`}>
-          <Icon size={19} strokeWidth={2} />
+        <NavLink key={path} to={path} onClick={() => setMoreOpen(false)} className={({ isActive }) => cn('flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 font-body text-[10px] transition-colors', isActive ? 'text-primary font-semibold' : 'text-on-surface-variant hover:text-on-surface')}>
+          <Icon size={18} strokeWidth={1.75} />
           <span className="truncate">{label}</span>
         </NavLink>
       ))}
-      <button type="button" aria-label="Más opciones" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)} className={`flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 text-[10px] font-medium ${moreOpen ? 'text-primary' : 'text-on-surface-variant'}`}>
-        {moreOpen ? <X size={19} /> : <Menu size={19} />}
+      <button type="button" aria-label={moreOpen ? 'Cerrar más opciones' : 'Más opciones'} aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)} className={cn('flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 font-body text-[10px] transition-colors', moreOpen ? 'bg-surface-variant text-primary font-semibold' : 'text-on-surface-variant hover:text-on-surface')}>
+        {moreOpen ? <X size={18} /> : <Menu size={18} />}
         <span>Más</span>
       </button>
     </>
   )
 
   return (
-    <AppSidebarLayout
+    <><AppSidebarLayout
       appName="Depósito"
       userInitials={user?.name?.charAt(0)?.toUpperCase() ?? '?'}
       userName={user?.name ?? 'Sin usuario'}
@@ -125,5 +103,14 @@ export function Sidebar() {
       navItems={items.map((item) => <SidebarNavItem key={item.path} item={item} />)}
       bottomMobileContent={mobileNav}
     />
+    {moreOpen && <div className="fixed inset-0 z-30 md:hidden" aria-label="Más secciones">
+      <button type="button" aria-label="Cerrar más opciones" className="absolute inset-0 bg-black/55" onClick={() => setMoreOpen(false)} />
+      <div className="absolute inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+4.75rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-2xl border border-white/10 bg-surface-container-low p-3 shadow-float">
+        <div className="flex items-center justify-between px-2 pb-2"><p className="font-body text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Más secciones</p><button type="button" aria-label="Cerrar sesión" onClick={handleLogout} className="flex h-8 w-8 items-center justify-center rounded-lg text-on-surface-variant hover:text-error"><LogOut size={17} aria-hidden="true" /></button></div>
+        <div className="grid grid-cols-2 gap-2">{moreItems.map(({ path, label, icon: Icon }) => <NavLink key={path} to={path} onClick={() => setMoreOpen(false)} className={({ isActive }) => cn('flex min-h-12 items-center gap-3 rounded-xl px-3 font-body text-[13px] font-medium', isActive ? 'bg-primary/15 text-primary' : 'bg-surface-container text-on-surface-variant')}><Icon size={18} className="shrink-0" aria-hidden="true" /><span>{label}</span></NavLink>)}</div>
+        <button type="button" onClick={() => { setMoreOpen(false); navigate('/app-selector') }} className="mt-2 flex min-h-12 w-full items-center justify-center gap-3 rounded-xl border border-primary/30 bg-primary/10 px-3 font-body text-[13px] font-semibold text-primary transition-colors hover:bg-primary/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"><ArrowLeftRight size={18} aria-hidden="true" />Cambiar módulo</button>
+      </div>
+    </div>}
+    </>
   )
 }

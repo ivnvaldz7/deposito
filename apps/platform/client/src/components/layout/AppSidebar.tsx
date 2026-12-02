@@ -17,10 +17,10 @@ export function SidebarNavItem({ item, onNavigate }: { item: NavItemDef; onNavig
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          'flex items-center gap-3 px-3 py-2.5 rounded-lg font-body text-[14px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+          'flex items-center gap-3 px-3 py-2.5 rounded-lg font-body text-[14px] transition-all outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
           isActive
             ? 'bg-surface-variant/30 text-on-surface font-semibold'
-            : 'text-on-surface-variant hover:bg-surface-variant/20 hover:text-on-surface',
+            : 'text-on-surface-variant hover:translate-x-1 hover:bg-surface-variant/20 hover:text-on-surface',
         )
       }
     >

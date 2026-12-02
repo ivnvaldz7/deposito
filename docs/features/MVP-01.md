@@ -47,7 +47,7 @@ La unicidad es global únicamente para códigos no nulos. El campo vacío se nor
 
 Para `etiqueta` y `estuche`, `POST /api/deposito/ingresos` exige `mercado` explícito, válido y contenido en los mercados habilitados del producto. No hay fallback a `argentina` ni a otro mercado. El inventario se identifica por `productoId + mercado`.
 
-`frasco` y `droga` rechazan un mercado. El primer ingreso de frasco exige `cantidadCajas` y `unidadesPorCaja`; mantiene `total = cantidadCajas × unidadesPorCaja`. Esos campos pertenecen a `InventarioFrasco`, nunca al catálogo. El primer ingreso de MP crea el inventario por `productoId + lote` con sus datos operativos; no se crean lotes ni stock cero al activar.
+`frasco` y `droga` rechazan un mercado. El primer ingreso de frasco exige `cantidadCajas` y `unidadesPorCaja`; mantiene `total = cantidadCajas × unidadesPorCaja + unidadesSueltas`, donde el ingreso inicial tiene cero sueltas. Esos campos pertenecen a `InventarioFrasco`, nunca al catálogo. El primer ingreso de MP crea el inventario por `productoId + lote` con sus datos operativos; no se crean lotes ni stock cero al activar.
 
 ## Diseño técnico
 

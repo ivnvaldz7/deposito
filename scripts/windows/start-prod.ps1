@@ -2,16 +2,18 @@
 param(
     [string]$ConfigPath = 'C:\AleBet\config\production.env',
     [string]$RuntimeRoot = 'C:\AleBet',
-    [int]$StartupTimeoutSeconds = 20
+    [int]$StartupTimeoutSeconds = 20,
+    [switch]$Supervise
 )
 
 $ErrorActionPreference = 'Stop'
 $startupDiagnosticPath = Join-Path $RuntimeRoot 'logs\platform-startup.log'
+$failurePhase = 'STARTUP'
 
 trap {
     try {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $startupDiagnosticPath) | Out-Null
-        "$(Get-Date -Format o) STARTUP FAILED: $($_.Exception.Message)" | Add-Content -LiteralPath $startupDiagnosticPath -Encoding utf8
+        "$(Get-Date -Format o) $failurePhase FAILED: $($_.Exception.Message)" | Add-Content -LiteralPath $startupDiagnosticPath -Encoding utf8
     } catch {
         # Never conceal the original startup error when its diagnostic log cannot be written.
     }
@@ -50,6 +52,9 @@ if ($env:GOOGLE_SHEETS_ENABLED -ne 'true') { throw 'GOOGLE_SHEETS_ENABLED debe s
 Assert-AleBetRequiredEnvironment -Names @('GOOGLE_SHEETS_SPREADSHEET_ID', 'GOOGLE_SHEETS_SHEET_NAME', 'GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE')
 if ($env:GOOGLE_SHEETS_SHEET_NAME -ne 'STOCK APP') { throw 'GOOGLE_SHEETS_SHEET_NAME debe ser STOCK APP.' }
 $env:GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE = Assert-AleBetExternalFile -Path $env:GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE -RepoRoot $repoRoot -Description 'el archivo de credenciales de Google Sheets'
+if ($env:GOOGLE_SHEETS_OWNER_OAUTH_FILE) {
+    $env:GOOGLE_SHEETS_OWNER_OAUTH_FILE = Assert-AleBetExternalFile -Path $env:GOOGLE_SHEETS_OWNER_OAUTH_FILE -RepoRoot $repoRoot -Description 'la autorización del dueño de Google Sheets'
+}
 
 $entryPath = Join-Path $repoRoot 'apps\platform\server\dist\index.js'
 $clientIndexPath = Join-Path $repoRoot 'apps\platform\client\dist\index.html'
@@ -114,3 +119,18 @@ if (-not $healthy) {
 Write-Host "ALE-BET iniciado. PID $($startedProcess.Id), puerto $listenPort."
 Write-Host "Logs: $stdoutPath | $stderrPath"
 "$(Get-Date -Format o) STARTUP OK: PID $($startedProcess.Id), puerto $listenPort." | Add-Content -LiteralPath $startupDiagnosticPath -Encoding utf8
+
+if ($Supervise) {
+    $failurePhase = 'RUNTIME'
+    try {
+        Wait-AleBetSupervisedProcessExit -ProcessId $startedProcess.Id
+    } finally {
+        if (-not (Get-Process -Id $startedProcess.Id -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $pidFile -PathType Leaf)) {
+            [int]$currentPid = 0
+            if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$currentPid) -and $currentPid -eq $startedProcess.Id) {
+                Remove-Item -LiteralPath $pidFile -Force
+                if (Test-Path -LiteralPath $ownerFile -PathType Leaf) { Remove-Item -LiteralPath $ownerFile -Force }
+            }
+        }
+    }
+}

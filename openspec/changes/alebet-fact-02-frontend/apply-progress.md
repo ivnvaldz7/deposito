@@ -17,10 +17,9 @@ Mode: Standard (no strict-tdd marker in sdd-init cache). Openspec artifact store
 
 ## Corrección de review (R4-001, 2026-08-07)
 
-- **Finding**: CRITICAL (review-resilience) — `placeholderData: (prev) => prev` en `use-ventas.ts` podía emparejar una nueva selección de cliente con el reporte anterior durante refetch.
+- **Finding**: CRITICAL (revisión de resiliencia) — `placeholderData: (prev) => prev` en `use-ventas.ts` podía emparejar una nueva selección de cliente con el reporte anterior durante refetch.
 - **Fix**: eliminado `placeholderData`; el flujo queda `isLoading → skeleton` en cada cambio de key (cliente/período). Contrato del hook intacto.
 - **Regression test**: "never pairs a new client selection with the previous report while refetching" (helper `deferred<T>`, RED→GREEN probado).
-- **Resultado**: suite VentasPage 17/17 PASS; validador read-only `validated: true`; review nativa `review-90aade2b644c1381` **APPROVED** (correction budget 200; usados ~54 líneas); `gentle-ai review validate --gate pre-commit` → **allow**. Receipt: `.git/gentle-ai/review-transactions/v2/review-90aade2b644c1381/review-receipt.json`.
 
 ## Verification results
 

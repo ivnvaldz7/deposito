@@ -8,6 +8,7 @@ import { useCommandPaletteStore } from '../../stores/command-palette-store'
 import { api } from '../../lib/api'
 import { compareProductsByNaturalPresentation, sortProductsByNaturalPresentation } from '@/lib/natural-product-order'
 import { formatMercadoLabel, type Mercado } from '../inventory-shared/mercados'
+import { matchesApproximateSearch } from '@/lib/approximate-search'
 
 const BASE_URL = import.meta.env.VITE_API_URL || ''
 
@@ -27,24 +28,29 @@ const PRODUCT_CATEGORY_CONFIG: Record<CatalogProduct['categoria'], { label: stri
   frasco: { label: 'Frasco', className: 'border-sky-400/25 bg-sky-500/15 text-sky-200' },
 }
 
+const MERCADO_SIGLAS: Record<Mercado, string> = {
+  argentina: 'AR',
+  colombia: 'CO',
+  mexico: 'MX',
+  ecuador: 'EC',
+  bolivia: 'BO',
+  paraguay: 'PY',
+  VENEZUELA: 'VE',
+  no_exportable: 'NE',
+}
+
 function formatProductName(productName: string): string {
   return productName.replace(/\bcm3\b/gi, 'cm³').replace(/cm³/gi, 'cm³')
 }
 
-function normalizeSearchText(value: string): string {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es-AR').trim()
-}
-
 function productMatchesQuery(product: CatalogProduct, query: string): boolean {
-  const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean)
-  if (terms.length === 0) return false
-  const searchableText = normalizeSearchText([
+  if (!query.trim()) return false
+  return matchesApproximateSearch([
     product.nombreCompleto,
     product.categoria,
     PRODUCT_CATEGORY_CONFIG[product.categoria].label,
     ...(product.mercadosHabilitados ?? []).map(formatMercadoLabel),
-  ].join(' '))
-  return terms.every((term) => searchableText.includes(term))
+  ].join(' '), query)
 }
 
 function ProductIcon({ categoria }: { categoria: CatalogProduct['categoria'] }) {
@@ -67,9 +73,9 @@ function ProductMetadata({ product }: { product: CatalogProduct }) {
           key={mercado}
           aria-label={formatMercadoLabel(mercado)}
           title={formatMercadoLabel(mercado)}
-          className="inline-flex rounded-md border border-outline-variant/50 bg-surface-container-high px-1.5 py-0.5 font-body text-[10px] font-medium text-on-surface-variant"
+          className="inline-flex rounded-md border border-outline-variant/50 bg-surface-container-high px-1.5 py-0.5 font-body text-[10px] font-semibold text-on-surface-variant"
         >
-          {formatMercadoLabel(mercado)}
+          {MERCADO_SIGLAS[mercado]}
         </span>
       ))}
     </div>
@@ -285,10 +291,9 @@ export function CommandPalette() {
     { id: 'ver-dashboard', label: 'Dashboard', description: 'Ir al dashboard', icon: <Clock size={14} strokeWidth={1.5} />, onSelect: () => { closePalette(); navigate('/deposito/dashboard') } },
   ]
 
-  const normalizedQuery = query.trim().toLocaleLowerCase('es')
-  const visibleBaseActions = normalizedQuery
+  const visibleBaseActions = query.trim()
     ? baseActions.filter((action) =>
-        `${action.label} ${action.description}`.toLocaleLowerCase('es').includes(normalizedQuery)
+        matchesApproximateSearch(`${action.label} ${action.description}`, query)
       )
     : baseActions
 

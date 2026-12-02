@@ -2,15 +2,18 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { StockProjectionSnapshot } from '../snapshot'
 import type { StockProjectionSheetAdapter, StockProjectionSheetConfig } from '../sheet-adapter'
 import { validateSheetConfig } from '../sheet-adapter'
+import { readFile } from 'node:fs/promises'
 
 const googleMocks = vi.hoisted(() => ({
   mockUpdate: vi.fn().mockResolvedValue({ data: {} }),
   mockClear: vi.fn().mockResolvedValue({ data: {} }),
   mockValuesBatchUpdate: vi.fn().mockResolvedValue({ data: {} }),
+  mockValuesGet: vi.fn(),
   mockGet: vi.fn().mockResolvedValue({
     data: { sheets: [{ properties: { title: 'Stock', sheetId: 1 } }] },
   }),
   mockBatchUpdate: vi.fn().mockResolvedValue({ data: { replies: [{ addSheet: { properties: { sheetId: 2, title: 'NewSheet' } } }] } }),
+  mockOAuthSetCredentials: vi.fn(),
 }))
 
 vi.mock('googleapis', () => ({
@@ -18,6 +21,9 @@ vi.mock('googleapis', () => ({
     auth: {
       GoogleAuth: class MockGoogleAuth {
         constructor() {}
+      },
+      OAuth2: class MockOAuth2 {
+        setCredentials = googleMocks.mockOAuthSetCredentials
       },
     },
     sheets: vi.fn().mockImplementation(() => ({
@@ -27,6 +33,7 @@ vi.mock('googleapis', () => ({
         values: {
           update: googleMocks.mockUpdate,
           batchUpdate: googleMocks.mockValuesBatchUpdate,
+          get: googleMocks.mockValuesGet,
           batchClear: googleMocks.mockClear,
         },
         batchUpdate: googleMocks.mockBatchUpdate,
@@ -77,6 +84,21 @@ describe('validateSheetConfig', () => {
       GOOGLE_SHEETS_ENABLED: 'true',
       GOOGLE_SHEETS_SPREADSHEET_ID: 'x',
     })).toThrow(/GOOGLE_SHEETS_SHEET_NAME.*GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE/)
+  })
+
+  it('accepts an owner authorization file without a service account', () => {
+    expect(validateSheetConfig({
+      GOOGLE_SHEETS_ENABLED: 'true',
+      GOOGLE_SHEETS_SPREADSHEET_ID: 'ssid',
+      GOOGLE_SHEETS_SHEET_NAME: 'STOCK APP',
+      GOOGLE_SHEETS_OWNER_OAUTH_FILE: '/external/owner.json',
+    })).toEqual({
+      enabled: true,
+      spreadsheetId: 'ssid',
+      sheetName: 'STOCK APP',
+      serviceAccountFile: undefined,
+      ownerOAuthFile: '/external/owner.json',
+    })
   })
 })
 
@@ -172,6 +194,9 @@ describe('Google Sheets integration (mocked googleapis)', () => {
     googleMocks.mockGet.mockResolvedValue({
       data: { sheets: [{ properties: { title: 'Stock 5-10', sheetId: 1, gridProperties: { rowCount: 1004, columnCount: 26 } } }] },
     })
+    googleMocks.mockValuesGet.mockImplementation(({ range }: { range: string }) => Promise.resolve({
+      data: { values: [[range.endsWith('!A1') ? 'PRODUCTO TERMINADO' : 'DEPÓSITO']] },
+    }))
   })
   afterEach(() => vi.useRealTimers())
 
@@ -180,20 +205,43 @@ describe('Google Sheets integration (mocked googleapis)', () => {
     return createGoogleSheetsAdapter({ enabled: true, spreadsheetId: 'test-ssid', sheetName: 'Stock', serviceAccountFile: '/tmp/sa.json' })
   }
 
-  it('preserves rows 1–7 and replaces both table bodies atomically', async () => {
+  it('removes the old title rows once and writes only the two compact tables', async () => {
     await (await adapter()).writeSnapshot({
-      productoTerminado: [{ producto: 'A', lote: 'L1', vencimiento: '17/4/2027', total: 5, actualizadoEn: '5/10/26, 12:00' }],
+      productoTerminado: [{ producto: 'A', lote: 'L1', vencimiento: '04/27', total: 5, actualizadoEn: '5/10/26, 12:00' }],
       sinAcondicionar: [{ producto: 'B', lote: 'L2', total: 3 }],
     })
     expect(googleMocks.mockClear).not.toHaveBeenCalled()
     expect(googleMocks.mockUpdate).not.toHaveBeenCalled()
     expect(googleMocks.mockValuesBatchUpdate).toHaveBeenCalledOnce()
     const data = googleMocks.mockValuesBatchUpdate.mock.calls[0]![0].requestBody.data
-    expect(data.map((table: { range: string }) => table.range)).toEqual(["'Stock 5-10'!A8:E1004", "'Stock 5-10'!H8:L1004"])
-    expect(data[0].values[0]).toEqual(['A', 'L1', '17/4/2027', 5, '5/10/26, 12:00'])
-    expect(data[1].values[0]).toEqual(['B', 'L2', 'SIN VTO', 3, ''])
-    expect(data[0].values).toHaveLength(997)
-    expect(data[0].values[996]).toEqual(['', '', '', '', ''])
+    expect(data.map((table: { range: string }) => table.range)).toEqual([
+      "'PRODUCTO TERMINADO 5-10'!A1:E2",
+      "'PRODUCTO TERMINADO 5-10'!H1:L2",
+      "'PRODUCTO TERMINADO 5-10'!A3:E999",
+      "'PRODUCTO TERMINADO 5-10'!H3:L999",
+    ])
+    expect(data[0].values[0][0]).toBe('DEPÓSITO')
+    expect(data[0].values[1]).toEqual(['PRODUCTO', 'LOTE', 'VTO', 'CANTIDAD', 'ACTUALIZADO'])
+    expect(data[1].values[0][0]).toBe('ACONDICIONADO')
+    expect(data[2].values[0]).toEqual(['A', 'L1', '04/27', 5, '5/10/26, 12:00'])
+    expect(data[3].values[0]).toEqual(['B', 'L2', 'SIN VTO', 3, ''])
+    expect(data[2].values).toHaveLength(997)
+    expect(data[2].values[996]).toEqual(['', '', '', '', ''])
+    expect(googleMocks.mockBatchUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      requestBody: { requests: [{ deleteDimension: { range: { sheetId: 1, dimension: 'ROWS', startIndex: 0, endIndex: 5 } } }] },
+    }))
+    const formatRequests = googleMocks.mockBatchUpdate.mock.calls.at(-1)?.[0].requestBody.requests
+    expect(formatRequests).toHaveLength(6)
+    expect(formatRequests[0].repeatCell.cell.userEnteredFormat.textFormat.fontFamily).toBe('Montserrat')
+    expect(formatRequests[0].repeatCell.cell.userEnteredFormat.backgroundColorStyle.rgbColor).toEqual({ red: 0, green: 0.45, blue: 0.32 })
+    expect(formatRequests[1].repeatCell.cell.userEnteredFormat.backgroundColorStyle.rgbColor).toEqual({ red: 0, green: 0.62, blue: 0.44 })
+  })
+
+  it('keeps an already compact sheet unchanged', async () => {
+    googleMocks.mockGet.mockResolvedValueOnce({ data: { sheets: [{ properties: { title: 'PRODUCTO TERMINADO 5-10', sheetId: 1, gridProperties: { rowCount: 999, columnCount: 26 } } }] } })
+    googleMocks.mockValuesGet.mockResolvedValueOnce({ data: { values: [['DEPÓSITO']] } })
+    await (await adapter()).writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })
+    expect(googleMocks.mockBatchUpdate.mock.calls.some(([call]) => call.requestBody.requests.some((request: { deleteDimension?: object }) => request.deleteDimension))).toBe(false)
   })
 
   it('does not create a blank sheet when the configured tab is missing', async () => {
@@ -204,7 +252,7 @@ describe('Google Sheets integration (mocked googleapis)', () => {
   })
 
   it('refuses undersized grids without touching their contents', async () => {
-    googleMocks.mockGet.mockResolvedValueOnce({ data: { sheets: [{ properties: { title: 'Stock 5-10', sheetId: 1, gridProperties: { rowCount: 1000, columnCount: 26 } } }] } })
+    googleMocks.mockGet.mockResolvedValueOnce({ data: { sheets: [{ properties: { title: 'Stock 5-10', sheetId: 1, gridProperties: { rowCount: 998, columnCount: 26 } } }] } })
     await expect((await adapter()).writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })).rejects.toThrow('espacio necesario')
     expect(googleMocks.mockValuesBatchUpdate).not.toHaveBeenCalled()
   })
@@ -224,17 +272,40 @@ describe('Google Sheets integration (mocked googleapis)', () => {
     expect(googleMocks.mockValuesBatchUpdate).not.toHaveBeenCalled()
   })
 
-  it('empty snapshots erase prior body values without touching header or formatting', async () => {
+  it('empty snapshots erase prior body values in both tables', async () => {
     await (await adapter()).writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })
     const args = googleMocks.mockValuesBatchUpdate.mock.calls[0]![0]
-    expect(args.requestBody.data[0].values[0]).toEqual(['', '', '', '', ''])
-    expect(args.requestBody.data[1].values[996]).toEqual(['', '', '', '', ''])
+    expect(args.requestBody.data[0].values[0][0]).toBe('DEPÓSITO')
+    expect(args.requestBody.data[1].values[0][0]).toBe('ACONDICIONADO')
+    expect(args.requestBody.data[2].values[0]).toEqual(['', '', '', '', ''])
+    expect(args.requestBody.data[3].values[996]).toEqual(['', '', '', '', ''])
     expect(JSON.stringify(args)).not.toContain('format')
   })
 
   it('renames an existing managed tab without recreating it', async () => {
     googleMocks.mockGet.mockResolvedValueOnce({ data: { sheets: [{ properties: { title: 'Stock 4-10', sheetId: 1, gridProperties: { rowCount: 1004, columnCount: 26 } } }] } })
     await (await adapter()).writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })
-    expect(googleMocks.mockBatchUpdate).toHaveBeenCalledWith(expect.objectContaining({ requestBody: { requests: [{ updateSheetProperties: { properties: { sheetId: 1, title: 'Stock 5-10' }, fields: 'title' } }] } }))
+    expect(googleMocks.mockBatchUpdate).toHaveBeenCalledWith(expect.objectContaining({ requestBody: { requests: [{ updateSheetProperties: { properties: { sheetId: 1, title: 'PRODUCTO TERMINADO 5-10' }, fields: 'title' } }] } }))
+  })
+
+  it('uses the verified sheet owner when an OAuth file is configured', async () => {
+    vi.mocked(readFile).mockResolvedValueOnce(JSON.stringify({
+      email: 'depalebet@gmail.com', clientId: 'client-id', clientSecret: 'client-secret', refreshToken: 'refresh-token',
+    }))
+    const { createGoogleSheetsAdapter } = await import('../google-sheets-adapter')
+    await createGoogleSheetsAdapter({ enabled: true, spreadsheetId: 'test-ssid', sheetName: 'Stock', ownerOAuthFile: '/external/owner.json' })
+      .writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })
+    expect(readFile).toHaveBeenCalledWith('/external/owner.json', 'utf-8')
+    expect(googleMocks.mockOAuthSetCredentials).toHaveBeenCalledWith({ refresh_token: 'refresh-token' })
+  })
+
+  it('rejects an OAuth file authorized for another email before writing', async () => {
+    vi.mocked(readFile).mockResolvedValueOnce(JSON.stringify({
+      email: 'other@example.com', clientId: 'client-id', clientSecret: 'client-secret', refreshToken: 'refresh-token',
+    }))
+    const { createGoogleSheetsAdapter } = await import('../google-sheets-adapter')
+    await expect(createGoogleSheetsAdapter({ enabled: true, spreadsheetId: 'test-ssid', sheetName: 'Stock', ownerOAuthFile: '/external/owner.json' })
+      .writeSnapshot({ productoTerminado: [], sinAcondicionar: [] })).rejects.toThrow('depalebet@gmail.com')
+    expect(googleMocks.mockValuesBatchUpdate).not.toHaveBeenCalled()
   })
 })

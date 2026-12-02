@@ -80,7 +80,7 @@ export class ImportacionInicialEstuchesService {
               mercadosHabilitados: row.categoria === 'frasco' ? [] : [row.mercado], mercado: row.mercado,
             } })
             const inventario = row.categoria === 'frasco'
-              ? await tx.inventarioFrasco.create({ data: { productoId: producto.id, articulo: producto.nombreCompleto, unidadesPorCaja: row.unidadesPorCaja!, cantidadCajas: 0, total: 0 } })
+              ? await tx.inventarioFrasco.create({ data: { productoId: producto.id, articulo: producto.nombreCompleto, unidadesPorCaja: row.unidadesPorCaja!, cantidadCajas: 0, unidadesSueltas: 0, total: 0 } })
               : row.categoria === 'etiqueta'
                 ? await tx.inventarioEtiqueta.create({ data: { productoId: producto.id, articulo: producto.nombreCompleto, mercado: row.mercado, cantidad: 0 } })
                 : await tx.inventarioEstuche.create({ data: { productoId: producto.id, articulo: producto.nombreCompleto, mercado: row.mercado, cantidad: 0 } })

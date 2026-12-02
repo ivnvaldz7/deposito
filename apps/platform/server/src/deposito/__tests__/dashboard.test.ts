@@ -150,6 +150,7 @@ const prismaMock = vi.hoisted(() => {
       }),
       findMany: vi.fn(async ({ where, orderBy }: any = {}) => {
         let result = [...state.estuches]
+        if (where?.cantidad?.gt != null) result = result.filter((e) => e.cantidad > where.cantidad.gt)
         if (where?.cantidad?.lt != null) result = result.filter((e) => e.cantidad < where.cantidad.lt)
         if (orderBy) sortBy(result, orderBy)
         return result
@@ -163,6 +164,7 @@ const prismaMock = vi.hoisted(() => {
       }),
       findMany: vi.fn(async ({ where, orderBy }: any = {}) => {
         let result = [...state.etiquetas]
+        if (where?.cantidad?.gt != null) result = result.filter((e) => e.cantidad > where.cantidad.gt)
         if (where?.cantidad?.lt != null) result = result.filter((e) => e.cantidad < where.cantidad.lt)
         if (orderBy) sortBy(result, orderBy)
         return result
@@ -176,6 +178,7 @@ const prismaMock = vi.hoisted(() => {
       }),
       findMany: vi.fn(async ({ where, orderBy }: any = {}) => {
         let result = [...state.frascos]
+        if (where?.total?.gt != null) result = result.filter((f) => f.total > where.total.gt)
         if (where?.cantidadCajas?.lt != null) result = result.filter((f) => f.cantidadCajas < where.cantidadCajas.lt)
         if (orderBy) sortBy(result, orderBy)
         return result
@@ -257,11 +260,12 @@ describe('Dashboard', () => {
       expect(res.body.drogasSinStock).toBe(1)
     })
 
-    it('stock bajo usa el mínimo de catálogo, incluye igualdad y excluye sin configurar', async () => {
+    it('stock bajo usa el mínimo de catálogo, incluye igualdad y omite saldos agotados', async () => {
       prismaMock.state.drogas.push(
         { id: 'd-1', nombre: 'BAJO STOCK', lote: null, vencimiento: null, cantidad: 3, producto: { stockMinimo: 3 } },
         { id: 'd-2', nombre: 'STOCK OK', lote: null, vencimiento: null, cantidad: 4, producto: { stockMinimo: 3 } },
-        { id: 'd-3', nombre: 'SIN CONFIGURAR', lote: null, vencimiento: null, cantidad: 0, producto: { stockMinimo: null } },
+        { id: 'd-3', nombre: 'AGOTADO', lote: null, vencimiento: null, cantidad: 0, producto: { stockMinimo: 3 } },
+        { id: 'd-4', nombre: 'SIN CONFIGURAR', lote: null, vencimiento: null, cantidad: 0, producto: { stockMinimo: null } },
       )
 
       const res = await request(app)
@@ -273,15 +277,15 @@ describe('Dashboard', () => {
       expect(res.body.stockBajo[0].nombre).toBe('BAJO STOCK')
     })
 
-    it('aplica el mínimo real también a estuches, etiquetas y frascos en cajas', async () => {
+    it('aplica el mínimo real también a estuches, etiquetas y frascos en unidades', async () => {
       prismaMock.state.estuches.push(
         { id: 'e-1', articulo: 'ESTUCHE IGUAL', mercado: 'argentina', cantidad: 100, producto: { stockMinimo: 100 } },
         { id: 'e-2', articulo: 'ESTUCHE NORMAL', mercado: 'argentina', cantidad: 120, producto: { stockMinimo: 100 } },
       )
       prismaMock.state.etiquetas.push({ id: 't-1', articulo: 'ETIQUETA', mercado: 'argentina', cantidad: 100, producto: { stockMinimo: 100 } })
       prismaMock.state.frascos.push(
-        { id: 'f-1', articulo: 'FRASCO NORMAL', cantidadCajas: 6, unidadesPorCaja: 100, total: 600, producto: { stockMinimo: 5 } },
-        { id: 'f-2', articulo: 'FRASCO BAJO', cantidadCajas: 5, unidadesPorCaja: 100, total: 500, producto: { stockMinimo: 5 } },
+        { id: 'f-1', articulo: 'FRASCO NORMAL', cantidadCajas: 6, unidadesPorCaja: 100, total: 600, producto: { stockMinimo: 500 } },
+        { id: 'f-2', articulo: 'FRASCO BAJO', cantidadCajas: 5, unidadesPorCaja: 100, total: 500, producto: { stockMinimo: 500 } },
       )
 
       const res = await request(app).get('/api/dashboard/stats').set('x-test-role', 'observador')

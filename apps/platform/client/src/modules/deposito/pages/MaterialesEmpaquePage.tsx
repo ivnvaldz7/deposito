@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Search } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { can } from '@/lib/permissions'
 import { ApiError } from '../lib/api'
@@ -9,6 +10,7 @@ import { InventoryPageHeader } from '../components/inventory-shared/InventoryPag
 import { InventoryDataSurface } from '../components/inventory-shared/inventory-surfaces'
 import { StockChip } from '../components/inventory-shared/stock-chip'
 import { getStockStatus } from '../lib/stock-status'
+import { findClosestMatches } from '../lib/fuzzy-search'
 import { toast } from '../lib/toast'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/Table'
 
@@ -37,10 +39,15 @@ export default function MaterialesEmpaquePage() {
   const canManage = can(user, 'deposito', 'productos_catalogo.manage')
   const { data: materiales = [], isLoading, error } = useMaterialesEmpaque()
   const [soloBajo, setSoloBajo] = useState(false)
+  const [search, setSearch] = useState('')
+  const { matches: materialesFiltrados, isApproximate: hasApproximateMatches } = useMemo(
+    () => findClosestMatches(materiales, search, (material) => material.articulo),
+    [materiales, search],
+  )
   const groups = useMemo(() => ['Prospectos', 'Cajas', 'Tapas', 'Otros'].map((name) => ({
     name,
-    items: materiales.filter((material) => grupo(material.articulo) === name && (!soloBajo || getStockStatus(material.cantidad, material.stockMinimo) === 'bajo')),
-  })).filter((group) => group.items.length > 0), [materiales, soloBajo])
+    items: materialesFiltrados.filter((material) => grupo(material.articulo) === name && (!soloBajo || getStockStatus(material.cantidad, material.stockMinimo) === 'bajo')),
+  })).filter((group) => group.items.length > 0), [materialesFiltrados, soloBajo])
   const lowCount = materiales.filter((material) => getStockStatus(material.cantidad, material.stockMinimo) === 'bajo').length
 
   if (isLoading) return <LoadingState />
@@ -50,8 +57,13 @@ export default function MaterialesEmpaquePage() {
     <InventoryPageHeader title="Material auxiliar de empaque" description="Prospectos, cajas y tapas. El stock se cuenta por unidades." stats={[
       { label: 'artículos', value: materiales.length },
       { label: soloBajo ? 'stock bajo (activo)' : 'stock bajo', value: lowCount, warning: lowCount > 0 || soloBajo, active: soloBajo, onClick: () => setSoloBajo((current) => !current) },
-    ]} />
-    {groups.length === 0 ? <EmptyState message={soloBajo ? 'No hay materiales con stock bajo.' : 'No hay materiales auxiliares cargados.'} /> : groups.map((group) => (
+    ]} hideStatsOnMobile actionSlot={<label className="relative block"><Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-primary" /><input aria-label="Buscar material de empaque" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar material..." className="input-field min-h-14 w-full rounded-xl border-primary/30 bg-surface-container-high pl-11 text-base shadow-sm transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/30 sm:min-h-11 sm:w-72 sm:pl-10" /></label>} />
+    {groups.length === 0 ? <EmptyState message={search ? 'No se encontró material para esa búsqueda.' : soloBajo ? 'No hay materiales con stock bajo.' : 'No hay materiales auxiliares cargados.'} /> : <>
+      <div className="flex items-center justify-between gap-3 px-1 text-sm text-on-surface-variant md:hidden">
+        <span>{materialesFiltrados.length} {materialesFiltrados.length === 1 ? 'resultado' : 'resultados'}</span>
+        {hasApproximateMatches && <span role="status" className="text-right text-primary">Coincidencias aproximadas</span>}
+      </div>
+      {groups.map((group) => (
       <section key={group.name} className="space-y-2">
         <h2 className="font-body text-sm font-semibold uppercase tracking-wide text-on-surface-variant">{group.name}</h2>
         <InventoryDataSurface label={`Materiales de empaque: ${group.name}`}><div className="hidden md:block"><Table>
@@ -62,11 +74,11 @@ export default function MaterialesEmpaquePage() {
             <TableCell className="text-right">{canManage ? <div className="flex justify-end"><CantidadCell material={material} /></div> : <span className="font-body tabular-nums">{material.cantidad}</span>}</TableCell>
           </TableRow>)}</TableBody>
         </Table></div></InventoryDataSurface>
-        <div className="space-y-2 md:hidden">{group.items.map((material) => <div key={material.id} className="flex items-center justify-between gap-3 rounded bg-surface-container-low px-4 py-3">
+        <div className="space-y-2 md:hidden">{group.items.map((material, index) => <div key={`${material.id}-${search}`} style={{ animationDelay: `${Math.min(index, 6) * 35}ms` }} className="animate-fade-up flex items-center justify-between gap-3 rounded bg-surface-container-low px-4 py-3">
           <div><p className="font-body text-sm text-on-surface">{material.articulo}</p><div className="mt-1"><StockChip cantidad={material.cantidad} stockMinimo={material.stockMinimo} /></div></div>
           {canManage ? <CantidadCell material={material} /> : <span className="font-body tabular-nums">{material.cantidad}</span>}
         </div>)}</div>
       </section>
-    ))}
+      ))}</>}
   </div>
 }

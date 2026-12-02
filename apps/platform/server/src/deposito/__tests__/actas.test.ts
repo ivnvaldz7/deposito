@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => {
   const nextId = (prefix: string) => `${prefix}-${idCounter++}`
 
   const prisma: Record<string, any> = {}
+  prisma.$queryRaw = vi.fn().mockResolvedValue([])
 
   prisma.acta = {
     create: vi.fn(async ({ data }: any) => {

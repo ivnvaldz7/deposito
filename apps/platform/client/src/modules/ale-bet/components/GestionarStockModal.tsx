@@ -1,13 +1,18 @@
-import { useState } from 'react'
+import { createOperationKey as crearClaveOperacion } from '@/lib/operation-key'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ArrowRight, ArrowRightLeft, Boxes, ClipboardPenLine, PackageCheck, PackagePlus, PencilLine, Warehouse, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { type Producto, type LoteAdminStock } from '../lib/api'
 import { useProductoAdminStock, useAjusteAdminStock, useIngresarAdminStock, useTransferirStock, useCreateAdminLote, useProductTransferRules, useUpdateLote } from '../queries'
 import { formatOptionalDate } from '../lib/logistics-display'
+import { pendingTransferKey, completePendingTransfer } from '../lib/pending-stock-transfer'
+import { expiryMonthInputValue, expiryMonthToIso, maskExpiryMonth } from '@/lib/expiry-month'
 
 interface GestionarStockModalProps {
   producto: Producto
   onClose: () => void
+  initialLoteId?: string | null
+  initialTransferOrigin?: 'DEPOSITO' | 'ACONDICIONADO' | null
 }
 
 type LotesTab = 'operables' | 'agotados'
@@ -16,7 +21,10 @@ const operationSheetBackdropClass = 'fixed inset-0 z-[60] flex items-end justify
 const operationSheetCardClass = 'max-h-[calc(100dvh-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-white/10 bg-surface-container p-4 pb-[max(env(safe-area-inset-bottom),1rem)] shadow-2xl sm:p-6'
 const operationSheetActionsClass = 'flex flex-col-reverse gap-2 pt-5 sm:flex-row sm:justify-end sm:gap-3 sm:pt-6'
 const operationSheetSecondaryButtonClass = 'min-h-11 w-full rounded-full border border-white/10 px-4 py-2 font-body text-[12px] text-outline transition hover:text-on-surface disabled:opacity-50 sm:w-auto'
-const operationSheetPrimaryButtonClass = 'min-h-11 w-full rounded-full border border-primary px-4 py-2 font-body text-[12px] font-semibold text-primary transition hover:bg-primary/20 disabled:opacity-50 sm:w-auto'
+const operationSheetPrimaryButtonClass = 'min-h-11 w-full rounded-xl bg-primary px-4 py-2 font-body text-[12px] font-bold text-on-primary shadow-sm transition hover:bg-primary-dim disabled:opacity-50 sm:w-auto'
+const stockActionPrimaryClass = 'inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-4 py-2 text-[13px] font-bold text-on-primary shadow-sm transition hover:bg-primary-dim'
+const stockActionSecondaryClass = 'min-h-11 rounded-xl border border-primary/60 px-3 py-2 text-[12px] font-semibold text-primary transition hover:bg-primary/10'
+
 
 function quantityFromBoxes(cajas: string, sueltos: string, unidadesPorCaja: number): number | null {
   const cajasNumber = cajas === '' ? 0 : Number(cajas)
@@ -62,11 +70,11 @@ function QuantityByBoxesFields({
       <div className="mt-3 grid grid-cols-2 gap-2 sm:gap-3">
         <div>
           <label htmlFor={`${idPrefix}-cajas`} className="font-body text-[12px] text-outline">Cajas</label>
-          <input id={`${idPrefix}-cajas`} type="number" min={0} step={1} inputMode="numeric" value={cajas} onChange={(event) => onCajasChange(event.target.value)} className="input-field mt-1 min-h-11 w-full text-[16px]" />
+          <input id={`${idPrefix}-cajas`} type="text" inputMode="numeric" pattern="[0-9]*" value={cajas} onFocus={(event) => event.currentTarget.select()} onChange={(event) => onCajasChange(event.target.value.replace(/\D/g, ''))} className="input-field mt-1 min-h-11 w-full text-[16px]" />
         </div>
         <div>
           <label htmlFor={`${idPrefix}-sueltos`} className="font-body text-[12px] text-outline">Sueltos</label>
-          <input id={`${idPrefix}-sueltos`} type="number" min={0} step={1} inputMode="numeric" value={sueltos} onChange={(event) => onSueltosChange(event.target.value)} className="input-field mt-1 min-h-11 w-full text-[16px]" />
+          <input id={`${idPrefix}-sueltos`} type="text" inputMode="numeric" pattern="[0-9]*" value={sueltos} onFocus={(event) => event.currentTarget.select()} onChange={(event) => onSueltosChange(event.target.value.replace(/\D/g, ''))} className="input-field mt-1 min-h-11 w-full text-[16px]" />
         </div>
       </div>
       <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3" role="status">
@@ -77,7 +85,7 @@ function QuantityByBoxesFields({
   )
 }
 
-export function GestionarStockModal({ producto, onClose }: GestionarStockModalProps) {
+export function GestionarStockModal({ producto, onClose, initialLoteId = null, initialTransferOrigin = null }: GestionarStockModalProps) {
   // A zero balance remains traceable. The UI separates it from daily work and
   // exposes the latest exhausted lots only for deliberate replenishment.
   const { data: stockData, isLoading, error } = useProductoAdminStock(producto.id, { includeZero: true })
@@ -90,8 +98,18 @@ export function GestionarStockModal({ producto, onClose }: GestionarStockModalPr
   const [createLoteModal, setCreateLoteModal] = useState(false)
   const [editingExpiration, setEditingExpiration] = useState<{ loteId: string; value: string } | null>(null)
   const [activeTab, setActiveTab] = useState<LotesTab>('operables')
-  const [selectedLoteId, setSelectedLoteId] = useState<string | null>(null)
+  const [selectedLoteId, setSelectedLoteId] = useState<string | null>(initialLoteId)
   const updateLote = useUpdateLote()
+  const initialTransferHandled = useRef(false)
+
+  useEffect(() => {
+    if (initialTransferHandled.current || !initialLoteId || !initialTransferOrigin || !stockData) return
+    initialTransferHandled.current = true
+    const lote = stockData.lotes.find((item) => item.id === initialLoteId && item.activo)
+    const cantidadActual = initialTransferOrigin === 'DEPOSITO' ? lote?.stockDeposito : lote?.stockAcondicionado
+    if (lote && cantidadActual && cantidadActual > 0) setTransferirModal({ loteId: lote.id, loteNumero: lote.numero, origen: initialTransferOrigin, cantidadActual })
+    else toast.error('El lote ya no tiene stock disponible en la ubicación elegida. Actualizá la lista antes de reintentar.')
+  }, [stockData, initialLoteId, initialTransferOrigin])
 
   if (isLoading) {
     return (
@@ -129,10 +147,12 @@ export function GestionarStockModal({ producto, onClose }: GestionarStockModalPr
   async function saveExpiration(loteId: string): Promise<void> {
     if (!editingExpiration) return
     try {
+      const expiration = editingExpiration.value ? expiryMonthToIso(editingExpiration.value) : null
+      if (editingExpiration.value && !expiration) throw new Error('Ingresá el vencimiento como MM/AA (por ejemplo, 10/28)')
       await updateLote.mutateAsync({
         productoId: producto.id,
         loteId,
-        fechaVencimiento: editingExpiration.value ? new Date(`${editingExpiration.value}T12:00:00.000Z`).toISOString() : null,
+        fechaVencimiento: expiration,
       })
       toast.success('Vencimiento del lote actualizado')
       setEditingExpiration(null)
@@ -157,7 +177,7 @@ export function GestionarStockModal({ producto, onClose }: GestionarStockModalPr
       <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-t-2xl border border-white/10 bg-surface-container-low p-4 pb-[max(env(safe-area-inset-bottom),1rem)] sm:max-h-[85dvh] sm:rounded-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <h2 className="min-w-0 text-[18px] font-semibold tracking-tight text-on-surface sm:text-[20px]">{producto.nombre}</h2>
-          <button type="button" onClick={onClose} aria-label="Cerrar gestión de stock" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"><X className="h-5 w-5" /></button>
+          <div className="flex shrink-0 items-center gap-2"><button type="button" onClick={() => setCreateLoteModal(true)} className="min-h-11 rounded-xl border border-primary px-3 font-body text-[12px] font-semibold text-primary hover:bg-primary/20">+ Nuevo lote</button><button type="button" onClick={onClose} aria-label="Cerrar gestión de stock" className="flex h-11 w-11 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"><X className="h-5 w-5" /></button></div>
         </div>
         
         <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-white/5 bg-surface-container/50 p-2 text-center sm:mt-6 sm:p-3">
@@ -177,13 +197,6 @@ export function GestionarStockModal({ producto, onClose }: GestionarStockModalPr
 
         <div className="mt-6 flex items-center justify-between gap-3 sm:mt-8">
           <h3 className="text-[16px] font-semibold text-on-surface">Lotes</h3>
-          <button
-            type="button"
-            onClick={() => setCreateLoteModal(true)}
-            className="min-h-11 shrink-0 rounded-xl border border-primary px-3 font-body text-[12px] font-semibold text-primary transition hover:bg-primary/20"
-          >
-            + Nuevo lote
-          </button>
         </div>
 
         <div className="mt-4 flex gap-2 border-b border-white/10" role="tablist" aria-label="Estado de los lotes">
@@ -203,47 +216,32 @@ export function GestionarStockModal({ producto, onClose }: GestionarStockModalPr
               {operationalLotes.map((lote) => {
                 const isSelected = selectedLoteId === lote.id
                 return (
-                  <div key={lote.id} className={`rounded-xl border p-4 transition ${isSelected ? 'border-primary/70 bg-surface-container-high ring-1 ring-primary/20' : 'border-white/10 bg-surface-container-high'}`}>
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <button type="button" aria-label={`${isSelected ? 'Cerrar selección del lote' : 'Seleccionar lote'} ${lote.numero}`} onClick={() => toggleLotSelection(lote.id)} className="flex min-w-0 items-center justify-between gap-3 rounded-lg text-left hover:text-primary">
-                        <span className="font-semibold text-[15px] text-primary">LOTE {lote.numero}</span>
-                        <span className={`shrink-0 rounded-full px-2 py-1 font-body text-[10px] font-medium ${isSelected ? 'bg-primary/20 text-primary' : 'bg-surface-container text-on-surface-variant'}`}>{isSelected ? 'Seleccionado' : 'Seleccionar'}</span>
-                      </button>
-                      {isSelected && (editingExpiration?.loteId === lote.id ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input aria-label={`Vencimiento del lote ${lote.numero}`} type="date" value={editingExpiration.value} onChange={(event) => setEditingExpiration({ loteId: lote.id, value: event.target.value })} className="min-h-10 rounded border border-white/15 bg-surface-container px-2 text-[14px] text-on-surface" />
-                          <button type="button" disabled={updateLote.isPending} onClick={() => void saveExpiration(lote.id)} className="min-h-10 rounded-lg px-2 text-xs font-semibold text-primary disabled:opacity-50">Guardar</button>
-                          <button type="button" disabled={updateLote.isPending} onClick={() => setEditingExpiration(null)} className="min-h-10 rounded-lg px-2 text-xs text-on-surface-variant">Cancelar</button>
+                  <div key={lote.id} className={`rounded-xl border bg-surface-container-high transition ${isSelected ? 'border-primary/70 ring-1 ring-primary/20' : 'border-white/10'}`}>
+                    <span id={`lote-saldo-${lote.id}`} className="sr-only">{lote.stockDeposito} unidades en Depósito y {lote.stockAcondicionado} unidades en Acondicionado.</span>
+                    <button type="button" aria-label={`${isSelected ? 'Cerrar selección del lote' : 'Seleccionar lote'} ${lote.numero}`} aria-describedby={`lote-saldo-${lote.id}`} aria-expanded={isSelected} onClick={() => toggleLotSelection(lote.id)} className="block w-full rounded-xl p-4 text-left transition hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                      <span className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-[15px] text-primary">LOTE {lote.numero}</span><span className="font-body text-[12px] text-on-surface-variant">Vto: {formatOptionalDate(lote.fechaVencimiento)} · {lote.stockTotal} unidades</span></span>
+                      <span className="mt-4 grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4">
+                        <span className="rounded-xl border border-sky-400/30 bg-sky-400/10 p-3 text-center"><span className="block text-[11px] font-semibold uppercase text-sky-200">Depósito</span><strong className="mt-1 block text-[23px] tabular-nums text-sky-100">{lote.stockDeposito}</strong></span>
+                        <span aria-hidden="true" className="text-xl text-primary">{lote.stockDeposito > 0 && lote.stockAcondicionado > 0 ? '↔' : lote.stockDeposito > 0 ? '→' : '←'}</span>
+                        <span className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-center"><span className="block text-[11px] font-semibold uppercase text-amber-200">Acondicionado</span><strong className="mt-1 block text-[23px] tabular-nums text-amber-100">{lote.stockAcondicionado}</strong></span>
+                      </span>
+                      <span className="mt-2 block text-[11px] text-on-surface-variant">{isSelected ? 'Ocultar acciones' : 'Tocá para ver las acciones del lote'}</span>
+                    </button>
+                    {isSelected && <div className="space-y-3 border-t border-white/10 p-4">
+                      <div className="flex flex-wrap gap-2">
+                        {depositoUbicacion && lote.stockDeposito > 0 && <button type="button" onClick={() => setTransferirModal({ loteId: lote.id, loteNumero: lote.numero, origen: 'DEPOSITO', cantidadActual: lote.stockDeposito })} className={stockActionPrimaryClass}><ArrowRight size={15} className="mr-1 inline" aria-hidden="true" />A acondicionado</button>}
+                        {acondicionadoUbicacion && lote.stockAcondicionado > 0 && <button type="button" onClick={() => setTransferirModal({ loteId: lote.id, loteNumero: lote.numero, origen: 'ACONDICIONADO', cantidadActual: lote.stockAcondicionado })} className={stockActionPrimaryClass}><ArrowRight size={15} className="mr-1 inline" aria-hidden="true" />{hasPresentationDestinations ? 'Preparar presentación' : 'Enviar a depósito'}</button>}
+                      </div>
+                      {lote.stockAcondicionado === 0 && <p role="status" className="text-[11px] text-on-surface-variant">No hay stock en Acondicionado.{lote.stockDeposito > 0 && <span className="block text-sky-100">{lote.stockDeposito} unidades ya están en Depósito.</span>}</p>}
+                      <details className="rounded-lg border border-white/10 bg-surface-container/40 p-3"><summary className="cursor-pointer text-[12px] font-semibold text-on-surface-variant">Correcciones y otras acciones</summary>
+                        <p className="mt-2 text-[11px] text-on-surface-variant">Usá ajustar saldo para corregir inventario. Para mover unidades entre sectores, elegí una acción de movimiento.</p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {depositoUbicacion && <button type="button" onClick={() => setAjusteModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: depositoUbicacion.id, ubicacionNombre: 'Depósito', cantidadActual: lote.stockDeposito, activo: lote.activo })} className={stockActionSecondaryClass}><PencilLine size={15} className="mr-1 inline" />Ajustar saldo Depósito</button>}
+                          {acondicionadoUbicacion && <><button type="button" onClick={() => setIngresoModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: acondicionadoUbicacion.id, ubicacionNombre: 'Acondicionado', cantidadActual: lote.stockAcondicionado, activo: lote.activo, isReactivation: false })} className={stockActionSecondaryClass}><PackagePlus size={15} className="mr-1 inline" />Ingresar stock</button><button type="button" onClick={() => setAjusteModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: acondicionadoUbicacion.id, ubicacionNombre: 'Acondicionado', cantidadActual: lote.stockAcondicionado, activo: lote.activo })} className={stockActionSecondaryClass}><PencilLine size={15} className="mr-1 inline" />Ajustar saldo Acondicionado</button></>}
                         </div>
-                      ) : (
-                        <button type="button" onClick={() => setEditingExpiration({ loteId: lote.id, value: lote.fechaVencimiento ? lote.fechaVencimiento.slice(0, 10) : '' })} className="min-h-10 rounded-lg px-2 text-left font-body text-[12px] text-on-surface-variant hover:bg-surface-container hover:text-primary">Vto: {formatOptionalDate(lote.fechaVencimiento)} · Editar</button>
-                      ))}
-                    </div>
-
-                    {!isSelected ? (
-                      <p className="mt-3 font-body text-[12px] text-on-surface-variant">Disponible: {lote.stockTotal} · Tocá para operar este lote.</p>
-                    ) : (
-                      <>
-                        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
-                          <div className="rounded-xl border border-sky-400/25 bg-sky-400/5 p-3">
-                            <div className="mb-3 flex items-center justify-between gap-2"><p className="flex items-center gap-1.5 font-body text-[11px] font-semibold uppercase tracking-wide text-sky-200"><Warehouse size={15} aria-hidden="true" />Depósito</p><p className="text-[18px] font-bold tabular-nums text-sky-100">{lote.stockDeposito}</p></div>
-                            {depositoUbicacion && <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
-                              <button type="button" onClick={() => setAjusteModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: depositoUbicacion.id, ubicacionNombre: 'Depósito', cantidadActual: lote.stockDeposito, activo: lote.activo })} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-sky-300/35 px-2 py-2 font-body text-[12px] font-semibold text-sky-100 transition hover:bg-sky-300/15"><PencilLine size={15} aria-hidden="true" />Ajustar saldo</button>
-                              <button type="button" onClick={() => setTransferirModal({ loteId: lote.id, loteNumero: lote.numero, origen: 'DEPOSITO', cantidadActual: lote.stockDeposito })} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-sky-300/25 px-2 py-2 font-body text-[12px] font-semibold text-sky-100 transition hover:bg-sky-300/15"><ArrowRight size={15} aria-hidden="true" />A acondicionado</button>
-                            </div>}
-                          </div>
-                          <div className="rounded-xl border border-amber-400/25 bg-amber-400/5 p-3">
-                            <div className="mb-3 flex items-center justify-between gap-2"><p className="flex items-center gap-1.5 font-body text-[11px] font-semibold uppercase tracking-wide text-amber-200"><PackageCheck size={15} aria-hidden="true" />Acondicionado</p><p className="text-[18px] font-bold tabular-nums text-amber-100">{lote.stockAcondicionado}</p></div>
-                            {acondicionadoUbicacion && <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
-                              <button type="button" onClick={() => setIngresoModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: acondicionadoUbicacion.id, ubicacionNombre: 'Acondicionado', cantidadActual: lote.stockAcondicionado, activo: lote.activo, isReactivation: false })} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-amber-300/40 px-2 py-2 font-body text-[12px] font-semibold text-amber-100 transition hover:bg-amber-300/15"><PackagePlus size={15} aria-hidden="true" />Ingresar stock</button>
-                              <button type="button" onClick={() => setAjusteModal({ loteId: lote.id, loteNumero: lote.numero, ubicacionId: acondicionadoUbicacion.id, ubicacionNombre: 'Acondicionado', cantidadActual: lote.stockAcondicionado, activo: lote.activo })} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-amber-300/25 px-2 py-2 font-body text-[12px] font-semibold text-amber-100 transition hover:bg-amber-300/15"><PencilLine size={15} aria-hidden="true" />Ajustar saldo</button>
-                              <button type="button" onClick={() => setTransferirModal({ loteId: lote.id, loteNumero: lote.numero, origen: 'ACONDICIONADO', cantidadActual: lote.stockAcondicionado })} className="flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-amber-300/30 px-2 py-2 font-body text-[12px] font-semibold text-amber-100 transition hover:bg-amber-300/15 min-[420px]:col-span-2"><ArrowRight size={15} aria-hidden="true" />{hasPresentationDestinations ? 'Preparar presentación' : 'Enviar a depósito'}</button>
-                            </div>}
-                          </div>
-                        </div>
-                        <div className="mt-3 flex justify-between border-t border-white/5 pt-3"><p className="font-body text-[11px] font-medium uppercase tracking-wide text-on-surface-variant">Total</p><p className="text-[16px] font-semibold text-on-surface">{lote.stockTotal}</p></div>
-                      </>
-                    )}
+                        {editingExpiration?.loteId === lote.id ? <div className="mt-3 flex flex-wrap items-center gap-2"><label htmlFor={`expiry-${lote.id}`} className="w-full text-[12px] text-on-surface-variant">Vencimiento (MM/AA)</label><input id={`expiry-${lote.id}`} aria-label={`Vencimiento del lote ${lote.numero}`} type="text" inputMode="numeric" placeholder="MM/AA" maxLength={7} value={editingExpiration.value} onChange={(event) => setEditingExpiration({ loteId: lote.id, value: maskExpiryMonth(event.target.value) })} className="min-h-11 rounded border border-white/15 bg-surface-container px-2 text-[16px] text-on-surface sm:text-[14px]" /><button type="button" disabled={updateLote.isPending} onClick={() => void saveExpiration(lote.id)} className="min-h-10 px-2 text-xs font-semibold text-primary">Guardar</button><button type="button" onClick={() => setEditingExpiration(null)} className="min-h-10 px-2 text-xs text-on-surface-variant">Cancelar</button></div> : <button type="button" onClick={() => setEditingExpiration({ loteId: lote.id, value: expiryMonthInputValue(lote.fechaVencimiento) })} className="mt-2 min-h-10 text-[12px] text-on-surface-variant hover:text-primary">Vto: {formatOptionalDate(lote.fechaVencimiento)} · Editar</button>}
+                      </details>
+                    </div>}
                   </div>
                 )
               })}
@@ -373,7 +371,7 @@ function ReactivarLoteModal({ lote, ubicaciones, onClose, onContinue }: {
         </fieldset>
         <div className={operationSheetActionsClass}>
           <button type="button" onClick={onClose} className={operationSheetSecondaryButtonClass}>Cancelar</button>
-          <button type="button" disabled={!selectedLocation} onClick={() => selectedLocation && onContinue({ id: selectedLocation.id, nombre: selectedLocation.nombre })} className="min-h-11 w-full rounded-full bg-primary px-4 py-2 font-body text-[12px] font-semibold text-on-primary transition hover:bg-primary/90 disabled:opacity-50 sm:w-auto">Continuar</button>
+          <button type="button" disabled={!selectedLocation} onClick={() => selectedLocation && onContinue({ id: selectedLocation.id, nombre: selectedLocation.nombre })} className={operationSheetPrimaryButtonClass}>Continuar</button>
         </div>
       </div>
     </div>
@@ -384,6 +382,8 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
   const initialQuantity = splitQuantity(cantidadActual, unidadesPorCaja)
   const [cajas, setCajas] = useState(initialQuantity.cajas)
   const [sueltos, setSueltos] = useState(initialQuantity.sueltos)
+  const [esAjuste, setEsAjuste] = useState(false)
+  const [motivo, setMotivo] = useState('')
   const [step, setStep] = useState<'form' | 'confirm'>('form')
   const [errorLocal, setErrorLocal] = useState<string | null>(null)
   const ajusteMutation = useAjusteAdminStock()
@@ -402,7 +402,8 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
         loteId,
         ubicacionId,
         cantidadFinal,
-        idempotencyKey: crypto.randomUUID()
+        motivo: esAjuste ? 'Ajuste' : motivo.trim(),
+        idempotencyKey: crearClaveOperacion()
       })
       toast.success('Stock actualizado correctamente')
       onCompleted()
@@ -416,6 +417,10 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
     e.preventDefault()
     if (cantidadFinal === null) {
       setErrorLocal('Ingresá cajas y sueltos válidos')
+      return
+    }
+    if (!esAjuste && !motivo.trim()) {
+      setErrorLocal('Indicá el motivo de la corrección')
       return
     }
     setStep('confirm')
@@ -444,10 +449,11 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
               <span className="font-body text-[13px] font-semibold text-primary">Cantidad nueva:</span>
               <span className="text-[16px] font-bold text-primary">{cantidadFinal}</span>
             </div>
+            <div className="border-t border-white/5 pt-2 text-[13px] text-on-surface-variant">Motivo: <span className="text-on-surface">{esAjuste ? 'Ajuste' : motivo.trim()}</span></div>
           </div>
           <div className={operationSheetActionsClass}>
             <button type="button" disabled={ajusteMutation.isPending} onClick={() => setStep('form')} className={operationSheetSecondaryButtonClass}>Cancelar</button>
-            <button type="button" disabled={ajusteMutation.isPending} onClick={handleConfirm} className="min-h-11 w-full rounded-full bg-primary px-4 py-2 font-body text-[12px] font-semibold text-on-primary transition hover:bg-primary/90 disabled:opacity-50 sm:w-auto">
+            <button type="button" disabled={ajusteMutation.isPending} onClick={handleConfirm} className={operationSheetPrimaryButtonClass}>
               {ajusteMutation.isPending ? 'Confirmando...' : 'Confirmar ajuste'}
             </button>
           </div>
@@ -459,7 +465,7 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
   return (
     <div className={operationSheetBackdropClass} onClick={onClose}>
       <div className={operationSheetCardClass} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-2 text-primary"><ClipboardPenLine size={20} aria-hidden="true" /><h3 className="text-[18px] font-semibold text-on-surface">Ajustar stock</h3></div>
+        <div className="flex items-center gap-2 text-primary"><ClipboardPenLine size={20} aria-hidden="true" /><h3 className="text-[18px] font-semibold text-on-surface">Corrección de saldo</h3></div>
         <p className="mt-1 font-body text-[13px] text-on-surface-variant">Lote: <span className="font-semibold text-on-surface">{loteNumero}</span> | Ubicación: <span className="font-semibold text-on-surface">{ubicacionNombre}</span></p>
         
         {errorLocal && (
@@ -474,6 +480,11 @@ function AjusteModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionNom
             <span className="text-[16px] font-semibold text-on-surface">{cantidadActual}</span>
           </div>
           <QuantityByBoxesFields idPrefix="ajuste" cajas={cajas} sueltos={sueltos} unidadesPorCaja={unidadesPorCaja} onCajasChange={setCajas} onSueltosChange={setSueltos} resultLabel="Cantidad final" />
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-outline-variant bg-surface-container-high px-3 py-2 text-[13px] font-semibold text-on-surface">
+            <input type="checkbox" checked={esAjuste} onChange={(event) => setEsAjuste(event.target.checked)} className="size-4 accent-primary" />
+            Ajuste
+          </label>
+          {!esAjuste && <label className="block text-[12px] text-on-surface-variant">Motivo de la corrección<input value={motivo} onChange={(event) => setMotivo(event.target.value)} maxLength={500} className="input-field mt-1 w-full" required /></label>}
           <div className="flex flex-col-reverse gap-2 pt-3 sm:flex-row sm:justify-end sm:gap-3">
             <button type="button" onClick={onClose} className={operationSheetSecondaryButtonClass}>Cancelar</button>
             <button type="submit" className={operationSheetPrimaryButtonClass}>
@@ -507,7 +518,7 @@ function IngresarModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionN
         loteId,
         ubicacionId,
         cantidad: cantidadIngresar,
-        idempotencyKey: crypto.randomUUID()
+        idempotencyKey: crearClaveOperacion()
       })
       toast.success(isReactivation || !loteActivo ? 'Lote reactivado y stock ingresado correctamente' : 'Stock ingresado correctamente')
       onCompleted()
@@ -563,7 +574,7 @@ function IngresarModal({ productoId, loteId, loteNumero, ubicacionId, ubicacionN
           </div>
           <div className={operationSheetActionsClass}>
             <button type="button" disabled={ingresoMutation.isPending} onClick={() => setStep('form')} className={operationSheetSecondaryButtonClass}>Cancelar</button>
-            <button type="button" disabled={ingresoMutation.isPending} onClick={handleConfirm} className={`min-h-11 w-full rounded-full px-4 py-2 font-body text-[12px] font-semibold transition disabled:opacity-50 sm:w-auto ${isReactivation || !loteActivo ? 'bg-yellow-500 text-black hover:bg-yellow-400' : 'bg-primary text-on-primary hover:bg-primary/90'}`}>
+            <button type="button" disabled={ingresoMutation.isPending} onClick={handleConfirm} className={operationSheetPrimaryButtonClass}>
               {ingresoMutation.isPending ? 'Confirmando...' : isReactivation || !loteActivo ? 'Reactivar e ingresar' : 'Confirmar ingreso'}
             </button>
           </div>
@@ -612,6 +623,7 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
   const [cantidad, setCantidad] = useState<string>('')
   const [errorLocal, setErrorLocal] = useState<string | null>(null)
   const [transferRuleId, setTransferRuleId] = useState('')
+  const intentoRef = useRef<{ payload: string; key: string } | null>(null)
   const transferirMutation = useTransferirStock()
   const transferRulesQuery = useProductTransferRules(productoId, origen === 'ACONDICIONADO')
   const transferRules = transferRulesQuery.data?.rules ?? []
@@ -628,7 +640,9 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
     const val = Number(cantidad)
     if (!cantidad || isNaN(val) || val <= 0 || val > cantidadActual || transferRulesQuery.isLoading || transferRulesQuery.isError || (requiresDestination && !selectedRule)) return
     
+    const payload = JSON.stringify({ productoId, loteId, origen, destino, cantidad: val, transferRuleId })
     try {
+      if (intentoRef.current?.payload !== payload) intentoRef.current = { payload, key: pendingTransferKey(payload, crearClaveOperacion) }
       await transferirMutation.mutateAsync({
         productoId,
         loteId,
@@ -636,9 +650,13 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
         destino,
         cantidad: val,
         ...(selectedRule ? { transferRuleId: selectedRule.id } : {}),
-        idempotencyKey: crypto.randomUUID()
+        idempotencyKey: intentoRef.current.key
       })
-      toast.success('Stock actualizado correctamente')
+      completePendingTransfer(payload)
+      intentoRef.current = null
+      toast.success(selectedRule?.tipo === 'PRESENTATION'
+        ? `${val} unidades de ${selectedRule.targetProduct.nombre} enviadas a Depósito`
+        : 'Stock actualizado correctamente')
       onCompleted()
     } catch (err) {
       setErrorLocal(err instanceof Error ? err.message : 'Error al transferir')
@@ -681,9 +699,9 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
               ) : null}
             </div>
           )}
-          {hasPresentationRules && cantidadActual === 0 && (
+          {cantidadActual === 0 && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-              <p className="font-body text-[12px] text-amber-200">No hay stock en Acondicionado disponible para preparar esta presentación.</p>
+              <p className="font-body text-[12px] text-amber-200">No hay stock en {origen === 'DEPOSITO' ? 'Depósito' : 'Acondicionado'} disponible para transferir.</p>
             </div>
           )}
           <div>
@@ -705,13 +723,13 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
               id="cantidad-transferir"
               type="number" 
               min={1}
-              max={cantidadActual}
+              max={cantidadActual > 0 ? cantidadActual : undefined}
               required
               value={cantidad}
               onChange={(e) => setCantidad(e.target.value)}
               className="input-field mt-1 min-h-11 w-full text-[16px]"
               autoFocus
-              disabled={hasPresentationRules && cantidadActual === 0}
+              disabled={cantidadActual === 0}
             />
             {hasPresentationRules && <p className="mt-1 font-body text-[11px] text-on-surface-variant">Disponible: {cantidadActual} unidades en Acondicionado.</p>}
           </div>
@@ -747,7 +765,7 @@ function TransferirModal({ productoId, productoNombre, loteId, loteNumero, orige
           </div>
           <div className="flex flex-col-reverse gap-2 pt-3 sm:flex-row sm:justify-end sm:gap-3">
             <button type="button" onClick={onClose} className={operationSheetSecondaryButtonClass}>Cancelar</button>
-            <button type="submit" disabled={transferirMutation.isPending || transferRulesQuery.isLoading || transferRulesQuery.isError || (requiresDestination && !selectedRule) || (hasPresentationRules && cantidadActual === 0)} className={operationSheetPrimaryButtonClass}>
+            <button type="submit" disabled={transferirMutation.isPending || transferRulesQuery.isLoading || transferRulesQuery.isError || (requiresDestination && !selectedRule) || cantidadActual === 0} className={operationSheetPrimaryButtonClass}>
               {transferirMutation.isPending ? 'Transfiriendo...' : 'Confirmar transferencia'}
             </button>
           </div>
@@ -770,7 +788,7 @@ function CreateLoteModal({ productoId, productoNombre, prefijoFijo, unidadesPorC
   let fechaVencimientoDisplay = ''
   if (fechaProduccionStr) {
     const [year, month] = fechaProduccionStr.split('-').map(Number)
-    fechaVencimientoDisplay = `${String(month).padStart(2, '0')}/${year + 2}`
+    fechaVencimientoDisplay = `${String(month).padStart(2, '0')}/${String(year + 2).slice(-2)}`
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -801,7 +819,7 @@ function CreateLoteModal({ productoId, productoNombre, prefijoFijo, unidadesPorC
         cantidadInicial,
         fechaProduccion,
         fechaVencimiento,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: crearClaveOperacion(),
       })
       toast.success('Lote creado exitosamente')
       onClose()

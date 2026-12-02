@@ -11,7 +11,8 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
-    public readonly details?: Record<string, string[]>
+    public readonly details?: Record<string, string[]>,
+    public readonly code?: string,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -29,6 +30,7 @@ async function parseError(res: Response): Promise<ApiError> {
   const body = await res.json().catch(() => ({ error: 'Error desconocido' })) as { 
     message?: string; 
     error?: string;
+    code?: string;
     errors?: { fieldErrors?: Record<string, string[]> }
   }
   
@@ -39,7 +41,8 @@ async function parseError(res: Response): Promise<ApiError> {
   return new ApiError(
     res.status, 
     body.message ?? body.error ?? 'Error del servidor',
-    body.errors?.fieldErrors
+    body.errors?.fieldErrors,
+    body.code
   )
 }
 

@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import Fuse from 'fuse.js'
 import { api } from '../lib/api'
 import type { Mercado } from './inventory-shared/mercados'
 import { Box } from 'lucide-react' // just for some icon
 import { compareProductsByNaturalPresentation, sortProductsByNaturalPresentation } from '@/lib/natural-product-order'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -35,6 +35,7 @@ interface ProductoSelectorProps {
   onChange: (productoId: string, nombreCompleto: string, producto?: Producto, mercado?: Mercado) => void
   placeholder?: string
   disabled?: boolean
+  soloTapas?: boolean
 }
 
 const PLACEHOLDERS: Record<CategoriaProducto, string> = {
@@ -83,6 +84,7 @@ export function ProductoSelector({
   onChange,
   placeholder,
   disabled,
+  soloTapas = false,
 }: ProductoSelectorProps) {
   const [query, setQuery] = useState(displayValue)
   const [allData, setAllData] = useState<Producto[]>([])
@@ -93,17 +95,19 @@ export function ProductoSelector({
   const queryRef = useRef(displayValue)
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
   
-  const fuseRef = useRef<Fuse<VirtualRow>>(new Fuse<VirtualRow>([], { keys: ['displayText', 'secundaryText', 'producto.codigo'], threshold: 0.3 }))
   const rowsRef = useRef<VirtualRow[]>([])
 
   useEffect(() => {
     api
       .get<Producto[]>(`/productos${categoria ? `?categoria=${categoria}&` : '?'}activo=true&incluirStock=true`)
       .then((data) => {
-        setAllData(sortProductsByNaturalPresentation(data, (producto) => producto.nombreCompleto))
+        setAllData(sortProductsByNaturalPresentation(
+          soloTapas ? data.filter((producto) => /\bTAPAS?\b/i.test(producto.nombreCompleto)) : data,
+          (producto) => producto.nombreCompleto,
+        ))
       })
       .catch(() => {/* silencioso */})
-  }, [categoria])
+  }, [categoria, soloTapas])
 
   useEffect(() => {
     let base = allData
@@ -143,12 +147,11 @@ export function ProductoSelector({
       }
     })
 
-    fuseRef.current = new Fuse(virtualRows, { keys: ['displayText', 'secundaryText', 'producto.codigo'], threshold: 0.3 })
     rowsRef.current = virtualRows
     if (inputRef.current === document.activeElement) {
       const activeQuery = queryRef.current
       const matchingRows = activeQuery.trim()
-        ? fuseRef.current.search(activeQuery).map(result => result.item).slice(0, 10)
+        ? findApproximateMatches(virtualRows, activeQuery, (row) => `${row.displayText} ${row.secundaryText ?? ''}`, 10).matches
         : virtualRows.slice(0, 10)
       setResults(matchingRows)
       setOpen(matchingRows.length > 0)
@@ -171,9 +174,8 @@ export function ProductoSelector({
       setHighlightIndex(-1)
       return
     }
-    const res = fuseRef.current
-      .search(q)
-      .map((r) => r.item)
+    const res = findApproximateMatches(rowsRef.current, q, (row) => `${row.displayText} ${row.secundaryText ?? ''}`)
+      .matches
       .sort((a, b) => compareProductsByNaturalPresentation(a.displayText, b.displayText))
       .slice(0, 10)
     setResults(res)
@@ -248,7 +250,7 @@ export function ProductoSelector({
                 select(row)
               }}
               className="w-full text-left px-4 py-2.5 hover:bg-surface-bright transition-colors border-b border-white/5 last:border-0"
-              style={i === highlightIndex ? { background: 'var(--color-surface-bright)' } : undefined}
+              style={i === highlightIndex ? { background: 'color-mix(in srgb, var(--color-surface-bright) 88%, var(--color-on-surface) 12%)' } : undefined}
             >
               <div className="font-body text-sm text-on-surface font-medium">
                 {row.displayText}

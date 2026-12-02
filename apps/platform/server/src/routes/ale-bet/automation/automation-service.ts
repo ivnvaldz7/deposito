@@ -134,12 +134,7 @@ function refreshReviewState(snapshot: ParsedOrder): ParsedOrder {
 function requirePresentationSelection(snapshot: ParsedOrder, sourceProductIds: ReadonlySet<string>): ParsedOrder {
   let requiresReview = snapshot.requiresReview
   const lines = snapshot.lines.map((line) => {
-    const hasPersistedPresentationSelection =
-      Boolean(line.presentationTargetProductId) ||
-      // Compatibility for a Normal choice saved by the prior version. That
-      // version made the line valid but could not persist a same-product
-      // selection marker, so treating it as pending again traps the draft.
-      (line.lineState === 'VALID' && !line.requiresReview && !line.warnings.includes(PRESENTATION_REQUIRED))
+    const hasPersistedPresentationSelection = Boolean(line.presentationTargetProductId)
     if (
       line.lineState === 'DISCARDED' ||
       !line.productCandidate ||
@@ -244,6 +239,7 @@ export async function applyDraftEdit(id: string, expectedVersion: number, input:
     if (draft.version !== expectedVersion) throw new AutomationConflictError('La versión del borrador cambió; actualizá antes de reintentar')
     const source = effectiveSnapshot(draft)
     let edited = parsed(json(source) as Prisma.JsonValue)
+    let aliasWarning: string | undefined
 
     if (input.clienteId) {
       const customer = await tx.cliente.findFirst({ where: { id: input.clienteId, activo: true } })
@@ -329,17 +325,17 @@ export async function applyDraftEdit(id: string, expectedVersion: number, input:
       if (input.line.rememberAlias && parsedLine.productText) {
         const conflictingPresentation = presentationMismatch(parsedLine.productText, product.nombre)
         if (conflictingPresentation) {
-          throw new AutomationConflictError(`La presentación ${conflictingPresentation} no coincide con el producto seleccionado: ${product.nombre}.`)
-        }
-        if (hasStrongMismatch(parsedLine.productText, product.nombre)) {
-          throw new AutomationConflictError(`Los identificadores del alias no coinciden con el producto seleccionado: ${product.nombre}.`)
-        }
-        const aliasNormalized = normalizeForMatch(parsedLine.productText)
-        const existing = await tx.productAlias.findUnique({ where: { aliasNormalized } })
-        if (!existing) {
-          await tx.productAlias.create({ data: { alias: parsedLine.productText, aliasNormalized, productId: product.id } })
-        } else if (existing.productId !== product.id) {
-          throw new AutomationConflictError(`El alias "${parsedLine.productText}" ya pertenece a otro producto.`)
+          aliasWarning = `Producto asignado, pero no se guardó el alias: la presentación ${conflictingPresentation} no coincide.`
+        } else if (hasStrongMismatch(parsedLine.productText, product.nombre)) {
+          aliasWarning = 'Producto asignado, pero no se guardó el alias porque sus identificadores no coinciden.'
+        } else {
+          const aliasNormalized = normalizeForMatch(parsedLine.productText)
+          const existing = await tx.productAlias.findUnique({ where: { aliasNormalized } })
+          if (!existing) {
+            await tx.productAlias.create({ data: { alias: parsedLine.productText, aliasNormalized, productId: product.id } })
+          } else if (existing.productId !== product.id) {
+            aliasWarning = `Producto asignado, pero no se guardó el alias porque ya pertenece a otro producto.`
+          }
         }
       }
       lines[lineIndex] = {
@@ -366,8 +362,10 @@ export async function applyDraftEdit(id: string, expectedVersion: number, input:
       }
     }
 
-    const finalized = refreshReviewState(edited)
-    return tx.orderInterpretationDraft.update({ where: { id }, data: { editedSnapshot: json(finalized), estado: finalized.requiresReview || !hasIncludedValidLine(finalized) ? 'DRAFT' : 'READY', version: { increment: 1 } } })
+    const presentation = await withPresentationRequirements(tx, edited)
+    const finalized = refreshReviewState(presentation.snapshot)
+    const updated = await tx.orderInterpretationDraft.update({ where: { id }, data: { editedSnapshot: json(finalized), estado: finalized.requiresReview || !hasIncludedValidLine(finalized) ? 'DRAFT' : 'READY', version: { increment: 1 } } })
+    return { ...updated, aliasWarning }
   })
 }
 

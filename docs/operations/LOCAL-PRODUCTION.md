@@ -34,19 +34,19 @@ Para aplicar una actualización aprobada, ejecutar desde la raíz del repositori
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\windows\deploy-prod.ps1
 ```
 
-El flujo valida `production.env`, la tarea `LOGISTICA - Server` y el destino `platform_prod`; compila antes de detener el servicio; luego detiene la tarea/proceso con ownership validado, arranca la tarea y espera health, listener único, PID estable y `LastTaskResult=0`. No ejecuta migraciones, seeds ni cambios de DB. Si falla una etapa, no imprime OK y reporta etapa, PID y rutas de logs. No ejecutar manualmente `start-prod.ps1` para aplicar una actualización.
+El flujo valida `production.env`, la tarea supervisora `LOGISTICA - Server` y el destino `platform_prod`; compila antes de detener el servicio; luego detiene la tarea/proceso con ownership validado, arranca la tarea y espera health, listener único, PID estable y estado `Running`. La tarea permanece viva mientras Node está sano: si Node termina inesperadamente, PowerShell sale con error y Task Scheduler aplica sus reintentos. No ejecuta seeds. Si falla una etapa, no inicia un proceso directo sin supervisión, no imprime OK y reporta etapa, PID y rutas de logs. No ejecutar manualmente `start-prod.ps1` para aplicar una actualización.
 
 ### Regla de publicación
 
 Toda implementación aprobada se publica en esta instancia local después de compilarla, verificar sus pruebas relevantes y crear un backup cuando corresponda. La publicación queda ligada a un commit local revisado; no implica `push`. Las migraciones o cambios de datos siguen requiriendo autorización explícita y respaldo previo.
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\windows\start-prod.ps1 -StartupTimeoutSeconds 60
 powershell.exe -NoProfile -File .\scripts\windows\status-prod.ps1
-powershell.exe -NoProfile -File .\scripts\windows\stop-prod.ps1
 ```
 
-Startup valida config externa, build, PID y puerto 3000. Inicia Node con `Start-Process -PassThru`, guarda su PID real y escribe stdout/stderr en logs separados. Nunca termina el proceso que ya ocupa el puerto.
+Startup valida config externa, build, PID y puerto 3000. Inicia Node con `Start-Process -PassThru`, guarda su PID real y escribe stdout/stderr en logs separados. En la tarea programada usa `-Supervise`: espera al proceso Node y convierte cualquier finalización inesperada en una falla observable para activar los reintentos. Nunca termina el proceso que ya ocupa el puerto.
+
+Para una detención o actualización planificada usar `deploy-prod.ps1` desde PowerShell elevado. No ejecutar `stop-prod.ps1` mientras la tarea supervisora continúe en estado `Running`, porque Task Scheduler interpretará la salida de Node como una falla y lo iniciará nuevamente.
 
 `start-prod.ps1` mantiene `platform.pid` y genera el sidecar `platform.pid.owner.json` sin secretos. Contiene únicamente PID, ruta de `node.exe`, entryPath y hora de creación para comprobar ownership cuando S4U oculta `Win32_Process.CommandLine` a una sesión interactiva.
 
@@ -59,12 +59,13 @@ Task Scheduler está configurado así:
 | Campo | Valor |
 |---|---|
 | Tarea | `LOGISTICA - Server` |
-| Trigger | Al iniciar Windows (`At startup`) |
+| Trigger | Al iniciar Windows (`At startup`), con demora de 15 segundos |
 | Usuario | `DEPOSITO\Deposito`, inicio S4U sin guardar contraseña |
-| Acción | `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<REPO>\scripts\windows\start-prod.ps1" -ConfigPath "C:\AleBet\config\production.env" -StartupTimeoutSeconds 60` |
+| Acción | `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<REPO>\scripts\windows\start-prod.ps1" -ConfigPath "C:\AleBet\config\production.env" -StartupTimeoutSeconds 180 -Supervise` |
 | Working directory | Raíz absoluta del repositorio |
 | Instancias múltiples | `IgnoreNew`; los guards existentes de PID y puerto siguen activos |
 | Recuperación | 6 reintentos, uno por minuto |
+| Límite de ejecución | Sin límite (`PT0S`); la tarea sana permanece `Running` |
 | Ejecución omitida | `StartWhenAvailable=true` |
 
 Reboot test del 2026-09-15: **PASS**. Windows inició a las `07:35:48`; la tarea corrió a las `07:35:57` con código `0`. El proceso quedó escuchando en `0.0.0.0:3000` y health respondió HTTP 200 con `db=connected`.
@@ -151,7 +152,7 @@ Si `DEPOSITO` no resuelve desde la otra PC, aplicar en orden: confirmar nombre d
 
 1. Reiniciar Windows con las tareas ya registradas.
 2. No ejecutar manualmente `start-prod.ps1` ni usar **Run** sobre la tarea del servidor.
-3. Confirmar que `LOGISTICA - Server` tenga una ejecución posterior al boot y resultado `0`.
+3. Confirmar que `LOGISTICA - Server` tenga una ejecución posterior al boot y permanezca en estado `Running`.
 4. Confirmar proceso Node propietario, listener `0.0.0.0:3000` y `http://127.0.0.1:3000/api/health` con HTTP 200 y `db=connected`.
 5. Desde otra PC probar `http://DEPOSITO:3000` y `http://192.168.0.120:3000` (o la IP definitiva reservada).
 
@@ -163,3 +164,11 @@ Este procedimiento ya fue aprobado el 2026-09-15 y queda como control de regresi
 - Crear la reserva DHCP autorizada en el router.
 - Una eventual regla TCP 3000 más específica sólo se evalúa si el acceso LAN deja de funcionar; PROD-03 no cambió firewall.
 - No cargar stock, pedidos ni datos UAT; no ejecutar seeds; no exponer PostgreSQL; no copiar secretos al repo.
+
+## Control de publicaciones preparadas (30/11/2026)
+
+Una publicación de correcciones debe quedar compilada, probada y revisada antes de pedir activación elevada. Congelar los hashes del servidor, el cliente requerido y el baseline activo; respaldar base/artefactos y activar solo esos archivos. Verificar después hashes de disco, recursos HTTP, PID nuevo, listener, tarea supervisora y health. Un build aprobado en una carpeta temporal no equivale a publicación.
+
+La instalación actual conserva una UI de lotes con import map y recursos productivos complementarios. `scripts/client-publish.mjs` bloquea una candidata que elimine esas entradas incluso en una publicación integral. Antes de retirarlas hay que reconciliar sus funciones en las fuentes; un build completo del workspace no autoriza su pérdida. Las publicaciones acotadas deben conservar CSS, recursos públicos y enlaces de módulos existentes.
+
+La entrega de correcciones del 30/11 está registrada en `docs/features/PENDIENTES-2026-11.md` y `.tmp/revision-pendientes-20261130/publication-verification.json`.

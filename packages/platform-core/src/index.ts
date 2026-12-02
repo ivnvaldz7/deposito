@@ -29,3 +29,4 @@ export {
 export { APP_ROLES, isValidAppRole, type AppRoleKey } from './users/roles'
 export { PLATFORM_AUDIT_ACTIONS, type PlatformAuditAction } from './users/audit-actions'
 export * from './notifications'
+export { fixedLotPrefix, hasFixedLotPrefix } from './ale-bet/lot-prefix'

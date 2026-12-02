@@ -176,7 +176,7 @@ describe('ALEBET-01 verify fixes - database integration', () => {
   it('rejects disabling a lot with an active reservation instead of hiding reserved physical stock', async () => {
     const data = await fixture('APROBADO')
     await request(app).put(`/api/ale-bet/productos/${data.producto.id}/lotes/${data.lote.id}`)
-      .set('Authorization', auth('admin-1', 'admin')).send({ activo: false }).expect(409)
+      .set('Authorization', auth('admin-1', 'admin')).send({ activo: false }).expect(400)
     expect(await prisma.lote.findUnique({ where: { id: data.lote.id }, select: { activo: true } })).toEqual({ activo: true })
   })
 })

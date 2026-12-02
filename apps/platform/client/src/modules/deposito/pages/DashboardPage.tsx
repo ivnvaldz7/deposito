@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Package, Plus, X, type LucideIcon } from 'lucide-react'
-import { GlassCard } from '@/components/ui/GlassCard'
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Package, PackageX, Plus, X, type LucideIcon } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { can } from '@/lib/permissions'
 import { useDashboard, type TipoMovimiento } from '../queries'
@@ -55,107 +54,23 @@ export function resolveTipoConfig(tipo: TipoMovimiento): TipoConfig {
 
 // ─── Sub-components ─────────────────────────────────────────────────────────────
 
-function MetricCard({
-  label,
-  value,
-  icon: Icon,
-  variant = 'default',
-  onClick,
-}: {
-  label: string
-  value: number | string
-  icon: React.ComponentType<{ size?: number; className?: string }>
-  variant?: 'default' | 'warning' | 'error'
-  onClick?: () => void
-}) {
-  const content = <>
-    <div className="flex justify-between items-start mb-md">
-      <span className="font-body text-sm text-on-surface-variant">{label}</span>
-      <Icon size={24} className="opacity-50" />
-    </div>
-    <div className="text-3xl font-bold text-on-surface tabular-nums">
-      {value}
-    </div>
-  </>
-
-  if (onClick) {
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={onClick}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            onClick()
-          }
-        }}
-        className="w-full rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-        aria-label={`Ver productos con ${label.toLocaleLowerCase('es-AR')}`}
-      >
-        <GlassCard variant={variant} className="flex flex-col justify-between">
-          {content}
-        </GlassCard>
-      </div>
-    )
-  }
-
-  return (
-    <GlassCard variant={variant} className="flex flex-col justify-between">
-      {content}
-    </GlassCard>
-  )
-}
-
-function TipoIcon({ tipo }: { tipo: TipoMovimiento }) {
+function TipoIcon({ tipo, showLabel = false }: { tipo: TipoMovimiento; showLabel?: boolean }) {
   const c = resolveTipoConfig(tipo)
   const Icon = c.icon
   return (
     <span
       data-testid={`movement-type-${tipo}`}
-      className={`inline-flex items-center justify-center ${c.colorClass}`}
+      className={`inline-flex items-center gap-1.5 ${c.colorClass}`}
       aria-label={c.label}
       title={c.label}
     >
       <Icon aria-hidden="true" size={17} strokeWidth={2.5} />
+      {showLabel && <span className="text-xs font-medium">{c.label}</span>}
     </span>
   )
 }
 
 type StockBajoRow = { id: string; productName: string; detail: string; quantity: string }
-
-// ─── Stock Bajo Alert Card ──────────────────────────────────────────────────────
-
-function StockAlertCard({
-  productName,
-  category,
-  currentStock,
-  unit,
-  stockTone = 'tertiary',
-}: {
-  productName: string
-  category: string
-  currentStock: number
-  unit: string
-  stockTone?: 'tertiary' | 'error'
-}) {
-  return (
-    <div className="bg-surface-container-high rounded-lg px-4 py-3 border border-white/10 hover:border-primary transition-colors duration-300 group">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-base font-bold text-on-surface truncate">{formatProductName(productName)}</h3>
-          <p className="font-body text-sm text-on-surface-variant mt-0.5">{category}</p>
-        </div>
-        <div className="text-right shrink-0">
-          <span className={`text-2xl font-bold tabular-nums leading-none ${stockTone === 'error' ? 'text-error' : 'text-tertiary'}`}>
-            {currentStock}
-          </span>
-          <span className="font-body text-xs text-on-surface-variant ml-1">{unit}</span>
-        </div>
-      </div>
-    </div>
-  )
-}
 
 // ─── Main page ──────────────────────────────────────────────────────────────────
 
@@ -164,6 +79,7 @@ export default function DashboardPage() {
   const user = useAuthStore((s) => s.user)
   const { data: stats, isLoading, error } = useDashboard()
   const [stockBajoOpen, setStockBajoOpen] = useState(false)
+  const [summaryTab, setSummaryTab] = useState<'sin-stock' | 'catalogo'>('sin-stock')
 
   if (isLoading) {
     return <LoadingState />
@@ -193,6 +109,21 @@ export default function DashboardPage() {
 
   const totalItems =
     stats.totalDrogas + stats.totalEstuches + stats.totalEtiquetas + stats.totalFrascos
+  const totalSinStock =
+    stats.drogasSinStock + stats.estuchesSinStock + stats.etiquetasSinStock + stats.frascosSinStock
+  const summaryRows = summaryTab === 'sin-stock'
+    ? [
+        { label: 'Etiquetas', value: stats.etiquetasSinStock },
+        { label: 'Estuches', value: stats.estuchesSinStock },
+        { label: 'Drogas', value: stats.drogasSinStock },
+        { label: 'Frascos', value: stats.frascosSinStock },
+      ]
+    : [
+        { label: 'Etiquetas', value: stats.totalEtiquetas },
+        { label: 'Estuches', value: stats.totalEstuches },
+        { label: 'Drogas', value: stats.totalDrogas },
+        { label: 'Frascos', value: stats.totalFrascos },
+      ]
 
   const stockBajoRows: StockBajoRow[] = [
     ...stats.stockBajo.map((item) => ({ id: `droga-${item.id}`, productName: item.nombre, detail: 'Droga', quantity: formatCantidad(item.cantidad, 'droga') })),
@@ -202,20 +133,20 @@ export default function DashboardPage() {
   ]
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div className="deposito-dashboard-redesign space-y-8">
+      <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-primary tracking-tighter sm:text-3xl">Depósito</h1>
           <p className="font-body text-sm text-on-surface-variant mt-1 sm:text-base">
-            Resumen del inventario y alertas críticas.
+            Actividad del inventario y prioridades de hoy.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center xl:justify-end">
           <Topbar />
           {can(user, 'deposito', 'ingresos.create') && (
             <button
               onClick={() => navigate('/deposito/ingresos')}
-              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary px-lg py-sm font-body text-sm font-semibold text-on-primary shadow-float transition-transform duration-200 hover:brightness-110 sm:w-auto"
+              className="flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-lg py-sm font-body text-sm font-semibold text-on-primary shadow-float transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto"
             >
               <Plus size={18} />
               <span>Nuevo ingreso</span>
@@ -224,59 +155,64 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-lg lg:grid-cols-3">
-        <div className="space-y-8 lg:col-span-2">
-          <div className="grid grid-cols-1 gap-md sm:grid-cols-2">
-            <MetricCard label="Total productos" value={totalItems.toLocaleString()} icon={Package} variant="default" />
-            <MetricCard label="Stock bajo" value={stockBajoRows.length} icon={AlertTriangle} variant="warning" onClick={() => setStockBajoOpen(true)} />
-          </div>
-
-          <section>
-            <div className="mb-md flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-on-surface">Alertas de stock bajo</h2>
-              {hayStockBajo && <button type="button" onClick={() => setStockBajoOpen(true)} className="font-body text-xs text-primary hover:underline">Ver todo</button>}
-            </div>
-            {!hayStockBajo ? (
-              <div className="flex h-32 items-center justify-center rounded-xl border border-white/10 bg-surface-container-high"><p className="font-body text-sm text-on-surface-variant">No hay alertas de stock bajo.</p></div>
-            ) : (
-              <div className="grid grid-cols-1 gap-md sm:grid-cols-2">
-                {stats.stockBajo.slice(0, 4).map((droga) => <StockAlertCard key={droga.id} productName={droga.nombre} category="Droga" currentStock={droga.cantidad} unit="kg" stockTone="error" />)}
-                {stats.stockBajoEstuches.slice(0, 2).map((estuche) => <StockAlertCard key={estuche.id} productName={estuche.articulo} category={`Estuche · ${formatMercado(estuche.mercado)}`} currentStock={estuche.cantidad} unit="uds" />)}
-                {stats.stockBajoEtiquetas.slice(0, 2).map((etiqueta) => <StockAlertCard key={etiqueta.id} productName={etiqueta.articulo} category={`Etiqueta · ${formatMercado(etiqueta.mercado)}`} currentStock={etiqueta.cantidad} unit="uds" />)}
-                {stats.stockBajoFrascos.slice(0, 2).map((frasco) => <StockAlertCard key={frasco.id} productName={frasco.articulo} category={`Frasco · ${frasco.unidadesPorCaja} uds/caja`} currentStock={frasco.cantidadCajas} unit="cajas" />)}
-              </div>
-            )}
-          </section>
-        </div>
-
-        <section className="min-w-0 lg:col-span-1">
-          <h2 className="mb-md text-lg font-semibold text-on-surface">Últimos movimientos</h2>
+      <div className="deposito-dashboard-redesign-grid grid grid-cols-1 gap-7 xl:grid-cols-[minmax(0,1.8fr)_minmax(280px,0.9fr)]">
+        <section className="min-w-0" aria-label="Últimos movimientos">
+          <div className="mb-3 flex items-end justify-between gap-3"><div><h2 className="text-lg font-semibold text-on-surface">Últimos movimientos</h2><p className="font-body text-sm text-on-surface-variant">{stats.movimientosHoy} movimientos registrados hoy</p></div><span className="hidden rounded-md bg-surface-container-high px-2 py-1 font-body text-xs text-on-surface-variant sm:inline">Actividad reciente</span></div>
           <div className="overflow-hidden rounded-xl border border-white/10 bg-surface-container-high">
             <div className="divide-y divide-white/5 md:hidden">
               {stats.ultimosMovimientos.length === 0 ? <p className="p-6 text-center text-xs text-on-surface-variant">Sin movimientos registrados.</p> : stats.ultimosMovimientos.map((mov) => (
                 <article key={mov.id} className="flex items-center justify-between gap-3 p-3">
                   <div className="flex min-w-0 items-center gap-2"><TipoIcon tipo={mov.tipo} /><div className="min-w-0"><p className="truncate text-sm font-medium text-on-surface">{formatProductName(mov.productoNombre)}</p><p className="mt-0.5 font-body text-xs text-on-surface-variant">{formatFecha(mov.createdAt)}</p></div></div>
-                  <p className="shrink-0 text-right text-sm font-bold tabular-nums" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad} {mov.categoria === 'droga' ? 'kg' : 'uds'}</p>
+                  <p className="shrink-0 text-right text-sm font-bold tabular-nums" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad.toLocaleString('es-AR')} {mov.categoria === 'droga' ? 'kg' : 'uds'}</p>
                 </article>
               ))}
             </div>
             <table className="hidden w-full table-fixed border-collapse text-left md:table">
-              <colgroup><col className="w-[78px]" /><col /><col className="w-12" /><col className="w-[86px]" /></colgroup>
-              <thead><tr className="border-b border-white/5 bg-surface-container-low font-body text-xs font-semibold uppercase tracking-wider text-on-surface-variant"><th className="p-3 font-normal">Fecha</th><th className="p-3 font-normal">Item</th><th className="p-3 text-center font-normal">Tipo</th><th className="whitespace-nowrap p-3 text-right font-normal">Qty</th></tr></thead>
-              <tbody className="text-xs">
+              <colgroup><col className="w-[98px]" /><col /><col className="w-[112px]" /><col className="w-[120px]" /></colgroup>
+              <thead><tr className="border-b border-white/5 bg-surface-container-low font-body text-xs font-semibold uppercase tracking-wider text-on-surface-variant"><th className="p-3 font-normal">Fecha</th><th className="p-3 font-normal">Producto</th><th className="p-3 font-normal">Tipo</th><th className="whitespace-nowrap p-3 text-right font-normal">Cantidad</th></tr></thead>
+              <tbody className="text-sm">
                 {stats.ultimosMovimientos.length === 0 ? <tr><td colSpan={4} className="p-6 text-center font-body text-xs text-on-surface-variant">Sin movimientos registrados.</td></tr> : stats.ultimosMovimientos.map((mov) => (
                   <tr key={mov.id} className="group cursor-default border-b border-white/5 transition-colors duration-150 hover:bg-surface-container-highest">
                     <td className="whitespace-nowrap p-3 font-body text-on-surface-variant">{formatFecha(mov.createdAt)}</td>
-                    <td className="max-w-[180px] truncate p-3 text-on-surface" title={formatProductName(mov.productoNombre)}>{formatProductName(mov.productoNombre)}</td>
-                    <td className="p-3 text-center"><TipoIcon tipo={mov.tipo} /></td>
-                    <td className="whitespace-nowrap p-3 text-right font-bold transition-transform group-hover:-translate-y-[1px]" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad} {mov.categoria === 'droga' ? 'kg' : 'uds'}</td>
+                    <td className="truncate p-3 text-on-surface" title={formatProductName(mov.productoNombre)}>{formatProductName(mov.productoNombre)}</td>
+                    <td className="p-3"><TipoIcon tipo={mov.tipo} showLabel /></td>
+                    <td className="whitespace-nowrap p-3 text-right font-bold tabular-nums" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad.toLocaleString('es-AR')} {mov.categoria === 'droga' ? 'kg' : 'uds'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {stats.ultimosMovimientos.length > 0 && can(user, 'deposito', 'movimientos.read') && <div className="border-t border-white/5 p-3 text-center"><button onClick={() => navigate('/deposito/movimientos')} className="font-body text-xs text-primary hover:underline">Ver historial</button></div>}
+            {stats.ultimosMovimientos.length > 0 && can(user, 'deposito', 'movimientos.read') && <div className="border-t border-white/5 p-3"><button onClick={() => navigate('/deposito/movimientos')} className="min-h-9 font-body text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">Ver historial completo →</button></div>}
           </div>
         </section>
+
+        <aside className="min-w-0 space-y-7" aria-label="Resumen de inventario">
+          <section>
+            <div className="mb-2 flex gap-2" aria-label="Resumen de productos">
+              <button type="button" aria-pressed={summaryTab === 'sin-stock'} onClick={() => setSummaryTab('sin-stock')} className={`rounded-lg px-3 py-2 font-body text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${summaryTab === 'sin-stock' ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-variant hover:text-on-surface'}`}>Sin stock</button>
+              <button type="button" aria-pressed={summaryTab === 'catalogo'} onClick={() => setSummaryTab('catalogo')} className={`rounded-lg px-3 py-2 font-body text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${summaryTab === 'catalogo' ? 'bg-surface-container-high text-on-surface' : 'text-on-surface-variant hover:text-on-surface'}`}>Catálogo</button>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-surface-container-high p-5">
+              <div className="flex items-center justify-between gap-2 text-sm text-on-surface-variant"><span>{summaryTab === 'sin-stock' ? 'Productos sin stock' : 'Productos del catálogo'}</span>{summaryTab === 'sin-stock' ? <PackageX size={18} aria-hidden="true" /> : <Package size={18} aria-hidden="true" />}</div>
+              <p className="mt-2 text-3xl font-bold tabular-nums text-on-surface">{(summaryTab === 'sin-stock' ? totalSinStock : totalItems).toLocaleString('es-AR')}</p>
+              <p className="mt-2 font-body text-sm text-on-surface-variant">{summaryTab === 'sin-stock' ? 'Requieren reposición o revisión.' : 'Distribución por categoría.'}</p>
+              <dl className="mt-4 space-y-2">
+                {summaryRows.map(({ label, value }) => <div key={label} className="flex items-center justify-between gap-3 text-sm"><dt className="text-on-surface-variant">{label}</dt><dd className="font-semibold tabular-nums text-on-surface">{value.toLocaleString('es-AR')}</dd></div>)}
+              </dl>
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-end justify-between gap-3">
+              <div><h2 className="text-lg font-semibold text-on-surface">Bajo mínimo</h2><p className="font-body text-sm text-on-surface-variant">{stockBajoRows.length} productos requieren atención</p></div>
+            </div>
+            {!hayStockBajo ? <p className="rounded-xl border border-white/10 p-4 font-body text-sm text-on-surface-variant">No hay alertas de stock bajo.</p> : (
+              <div className="divide-y divide-white/10">
+                {stockBajoRows.slice(0, 3).map((item) => <div key={item.id} className="flex items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="truncate text-sm font-semibold text-on-surface" title={formatProductName(item.productName)}>{formatProductName(item.productName)}</p><p className="font-body text-xs text-on-surface-variant">{item.detail}</p></div><span className="shrink-0 font-semibold tabular-nums text-tertiary">{item.quantity}</span></div>)}
+              </div>
+            )}
+            {hayStockBajo && <button type="button" onClick={() => setStockBajoOpen(true)} className="mt-3 min-h-10 font-body text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">Ver {stockBajoRows.length} alertas</button>}
+          </section>
+        </aside>
       </div>
 
       <Dialog open={stockBajoOpen} onOpenChange={setStockBajoOpen}>

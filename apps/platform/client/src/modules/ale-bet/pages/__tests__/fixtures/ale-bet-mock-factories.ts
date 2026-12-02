@@ -5,6 +5,9 @@
 export function createDashboardOverview(overrides: Record<string, unknown> = {}) {
   return {
     stockCritico: 3,
+    productosCriticos: [
+      { id: 'prod-critico-1', nombre: 'Producto crítico', stockActual: 20, stockMinimo: 100 },
+    ],
     pedidosHoy: 8,
     pendientesRemito: 8,
     enArmado: 2,
@@ -19,6 +22,16 @@ export function createDashboardOverview(overrides: Record<string, unknown> = {})
         vendedorNombre: 'Vendedor 1',
         armadorNombre: null,
         cantidadItems: 3,
+        createdAt: '2026-07-17T10:00:00.000Z',
+      },
+    ],
+    movimientosRecientes: [
+      {
+        id: 'mov-1',
+        productoNombre: 'Energizante 100 ML',
+        tipo: 'SALIDA_PEDIDO' as const,
+        cantidad: -1300,
+        referencia: 'P-001',
         createdAt: '2026-07-17T10:00:00.000Z',
       },
     ],
@@ -137,6 +150,7 @@ export function createPedidoItem(overrides: Record<string, unknown> = {}) {
     id: 'item-1',
     productoId: 'prod-1',
     cantidad: 10,
+    cantidadEntregada: 0,
     completado: false,
     producto: { id: 'prod-1', nombre: 'Producto A', sku: 'SKU-001', unidadesPorCaja: 15 },
     ...overrides,
@@ -234,6 +248,7 @@ export function createHistorialPedido(overrides: Record<string, unknown> = {}) {
     estado: 'COMPLETADO' as const,
     createdAt: '2026-07-17T10:00:00.000Z',
     clienteNombre: 'Cliente A',
+    usuarioNombre: 'Administrador',
     vendedorNombre: 'Vendedor 1',
     armadorNombre: null,
     items: [{ productoNombre: 'Producto A', cantidad: 10 }],

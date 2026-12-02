@@ -18,6 +18,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/inventory-sh
 import { MERCADOS, type Mercado } from '../components/inventory-shared/mercados'
 import { StockChip } from '../components/inventory-shared/stock-chip'
 import { getStockStatus } from '../lib/stock-status'
+import { findClosestMatches } from '../lib/fuzzy-search'
 import {
   Table,
   TableHeader,
@@ -401,13 +402,15 @@ export default function EstuchesPage() {
   }, [setSearchParams])
   const sortedEstuches = useMemo(() => sortEstuches(allEstuches), [allEstuches])
 
-  const estuches = useMemo(() => {
+  const { estuches, hasApproximateMatches } = useMemo(() => {
     const selected = hasFocusSignal
       ? sortedEstuches.find((item) =>
           (productoIdFiltro && item.productoId === productoIdFiltro)
           || (productoFiltro && normalizeProducto(getDisplayName(item)) === normalizeProducto(productoFiltro)))
       : undefined
-    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selected) return []
+    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selected) {
+      return { estuches: [], hasApproximateMatches: false }
+    }
     let byMercado =
       selected || mercadoFiltro === 'todos'
         ? sortedEstuches
@@ -417,14 +420,14 @@ export default function EstuchesPage() {
       byMercado = byMercado.filter(e => getStockStatus(e.cantidad, e.stockMinimo) === 'bajo')
     }
 
-    if (search.trim()) {
-      const query = normalizeProducto(search)
-      byMercado = byMercado.filter((estuche) => normalizeProducto(getDisplayName(estuche)).includes(query))
+    if (!productoFiltro || selected) {
+      const result = findClosestMatches(byMercado, search, getDisplayName)
+      return { estuches: result.matches, hasApproximateMatches: result.isApproximate }
     }
-
-    if (!productoFiltro || selected) return byMercado
     const target = normalizeProducto(productoFiltro)
-    return byMercado.filter((estuche) => normalizeProducto(getDisplayName(estuche)) === target)
+    const exactProductMatches = byMercado.filter((estuche) => normalizeProducto(getDisplayName(estuche)) === target)
+    const result = findClosestMatches(exactProductMatches, search, getDisplayName)
+    return { estuches: result.matches, hasApproximateMatches: result.isApproximate }
   }, [sortedEstuches, mercadoFiltro, stockBajoFiltro, productoFiltro, productoIdFiltro, hasFocusSignal, getDisplayName, search])
 
   async function handleDelete(id: string) {
@@ -464,20 +467,28 @@ export default function EstuchesPage() {
             onClick: () => setStockBajoFiltro((prev) => !prev)
           },
         ]}
-        actionSlot={<label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant" /><input aria-label="Buscar estuche" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar estuche..." className="input-field min-h-11 w-full pl-10 sm:w-72" /></label>}
+        hideStatsOnMobile
+        actionSlot={<label className="relative block"><Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-primary" /><input aria-label="Buscar estuche" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar estuche..." className="input-field min-h-14 w-full rounded-xl border-primary/30 bg-surface-container-high pl-11 text-base shadow-sm transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/30 sm:min-h-11 sm:w-72 sm:pl-10" /></label>}
       >
-        <MercadoFilter
-          mercadoActivo={mercadoFiltro}
-          onChangeMercado={handleMercadoChange}
-          totalCount={allEstuches.length}
-          countsByMercado={countsByMercado}
-        />
+        <div className="space-y-2">
+          <p className="px-1 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Mercados</p>
+          <MercadoFilter
+            mercadoActivo={mercadoFiltro}
+            onChangeMercado={handleMercadoChange}
+            totalCount={allEstuches.length}
+            countsByMercado={countsByMercado}
+          />
+        </div>
       </InventoryPageHeader>
 
       {estuches.length === 0 ? (
         <EmptyState message={productoFiltro ? 'No se encontró ese estuche con los filtros aplicados.' : 'No hay estuches para este mercado.'} />
       ) : (
         <>
+          <div className="flex items-center justify-between gap-3 px-1 text-sm text-on-surface-variant md:hidden">
+            <span>{estuches.length} {estuches.length === 1 ? 'resultado' : 'resultados'}</span>
+            {hasApproximateMatches && <span role="status" className="text-right text-primary">Coincidencias aproximadas</span>}
+          </div>
           <InventoryDataSurface label="Inventario de estuches"><div className="hidden md:block">
             <Table>
               <TableHeader>
@@ -508,11 +519,12 @@ export default function EstuchesPage() {
           </div></InventoryDataSurface>
 
           <div className="md:hidden space-y-2">
-            {estuches.map((estuche) => (
+            {estuches.map((estuche, index) => (
               <div
-                key={estuche.id}
+                key={`${estuche.id}-${mercadoFiltro}-${search}`}
                 {...focus.targetProps(estuche.id)}
-                className={`bg-surface-container-low focus:outline-none rounded px-4 py-3 flex items-center justify-between gap-3 ${focus.isFocused(estuche.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}
+                className={`animate-fade-up bg-surface-container-low focus:outline-none rounded px-4 py-3 flex items-center justify-between gap-3 ${focus.isFocused(estuche.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}
+                style={{ animationDelay: `${Math.min(index, 6) * 35}ms` }}
               >
                 <div className="flex-1 min-w-0">
                   <p className="font-body text-on-surface text-sm truncate">{getDisplayName(estuche)}</p>

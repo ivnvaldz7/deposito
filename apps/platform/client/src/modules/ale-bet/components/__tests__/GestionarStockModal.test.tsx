@@ -11,6 +11,7 @@ vi.mock('../../lib/api', () => ({
       transferRules: vi.fn(),
     },
     productos: {
+      lotes: { update: vi.fn() },
       stock: {
         get: vi.fn(),
         lotes: {
@@ -55,6 +56,29 @@ async function selectLot(numero = 'L01'): Promise<void> {
 }
 
 describe('GestionarStockModal', () => {
+  it('accepts MM/AA and saves the actual end of the selected month only on confirmation', async () => {
+    renderComponent()
+    await selectLot()
+    fireEvent.click(screen.getByText('Correcciones y otras acciones'))
+    fireEvent.click(screen.getByRole('button', { name: /Vto:.*Editar/ }))
+    const input = screen.getByLabelText('Vencimiento del lote L01')
+    fireEvent.change(input, { target: { value: '02/2028' } })
+    expect(input).toHaveValue('02/28')
+    expect(aleBetApi.productos.lotes.update).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar', exact: true }))
+    await waitFor(() => expect(aleBetApi.productos.lotes.update).toHaveBeenCalledWith('p1', 'l1', { fechaVencimiento: '2028-02-29T23:59:59.000Z' }))
+  })
+
+  it('does not submit a malformed expiry', async () => {
+    renderComponent()
+    await selectLot()
+    fireEvent.click(screen.getByText('Correcciones y otras acciones'))
+    fireEvent.click(screen.getByRole('button', { name: /Vto:.*Editar/ }))
+    fireEvent.change(screen.getByLabelText('Vencimiento del lote L01'), { target: { value: '13/28' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar', exact: true }))
+    expect(aleBetApi.productos.lotes.update).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(aleBetApi.stock.transferRules).mockResolvedValue({ rules: [] })
@@ -67,6 +91,28 @@ describe('GestionarStockModal', () => {
         { id: 'u2', codigo: 'ACONDICIONADO', nombre: 'Acondicionado' }
       ] as any[]
     } as any)
+  })
+
+  it('shows both locations in the full lot button and separates corrections from transfers', async () => {
+    renderComponent()
+    const lot = await screen.findByRole('button', { name: 'Seleccionar lote L01' })
+    expect(lot).toHaveTextContent('Depósito')
+    expect(lot).toHaveTextContent('80')
+    expect(lot).toHaveTextContent('Acondicionado')
+    expect(lot).toHaveTextContent('20')
+    expect(lot).toHaveAccessibleDescription('80 unidades en Depósito y 20 unidades en Acondicionado.')
+    fireEvent.click(lot)
+    expect(screen.getByRole('button', { name: 'A acondicionado' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Enviar a depósito' })).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Correcciones y otras acciones'))
+    expect(screen.getByRole('button', { name: 'Ajustar saldo Depósito' })).toBeInTheDocument()
+  })
+
+  it('opens the selected lot transfer from the product list', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={queryClient}><GestionarStockModal producto={{ id: 'p1', nombre: 'Test Prod', sku: 'SKU1', stockMinimo: 0, activo: true, unidadesPorCaja: 1, stock: 100, fisico: 100, reservado: 0, disponible: 100, stockTotal: 100, stockDeposito: 80, stockAcondicionado: 20, stockBajo: false }} onClose={vi.fn()} initialLoteId="l1" initialTransferOrigin="DEPOSITO" /></QueryClientProvider>)
+    expect(await screen.findByText(/Origen · Depósito/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Cantidad a transferir')).toBeInTheDocument()
   })
 
   it('shows an active zero-stock lot so it can be adjusted or replenished', async () => {
@@ -192,6 +238,20 @@ describe('GestionarStockModal', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
+  it('selecciona el número precargado al enfocar cajas o sueltos', async () => {
+    renderComponent()
+    await selectLot()
+    fireEvent.click(screen.getByText('Correcciones y otras acciones'))
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustar saldo Depósito' }))
+
+    const cajas = screen.getByLabelText('Cajas')
+    fireEvent.focus(cajas)
+
+    expect(cajas).toHaveValue('80')
+    expect(cajas).toHaveProperty('selectionStart', 0)
+    expect(cajas).toHaveProperty('selectionEnd', 2)
+  })
+
   it('crea el lote con cantidad inicial absoluta y refleja ACONDICIONADO sin recarga manual', async () => {
     vi.mocked(aleBetApi.productos.stock.get)
       .mockResolvedValueOnce({
@@ -232,7 +292,7 @@ describe('GestionarStockModal', () => {
     fireEvent.change(prodInput, { target: { value: '2026-08' } })
     fireEvent.change(screen.getByLabelText('Cajas'), { target: { value: '600' } })
     
-    expect(expInput).toHaveValue('08/2028')
+    expect(expInput).toHaveValue('08/28')
 
     vi.mocked(aleBetApi.productos.stock.lotes.create).mockResolvedValue({
       id: 'new-id',
@@ -264,7 +324,7 @@ describe('GestionarStockModal', () => {
       expect(screen.getByText('700')).toBeInTheDocument()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Seleccionar lote TE02' }))
-    expect(screen.getAllByText('600').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: 'Cerrar selección del lote TE02' })).toHaveTextContent('600')
   })
 
   it('permite definir la sigla sin proponer iniciales', async () => {
@@ -292,10 +352,11 @@ describe('GestionarStockModal', () => {
     const onClose = renderComponent()
     await selectLot()
     
-    const ajustarBtns = screen.getAllByRole('button', { name: 'Ajustar saldo' })
-    fireEvent.click(ajustarBtns[0]) // Ajustar deposito
+    fireEvent.click(screen.getByText('Correcciones y otras acciones'))
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustar saldo Depósito' }))
 
     fireEvent.change(screen.getByLabelText('Cajas'), { target: { value: '150' } })
+    fireEvent.change(screen.getByLabelText('Motivo de la corrección'), { target: { value: 'Recuento físico' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar ajuste' }))
 
     expect(screen.getByText('Cantidad nueva:')).toBeInTheDocument()
@@ -309,7 +370,7 @@ describe('GestionarStockModal', () => {
       expect(aleBetApi.productos.stock.lotes.ajuste).toHaveBeenCalledWith(
         'p1',
         'l1',
-        expect.objectContaining({ cantidadFinal: 150 }),
+        expect.objectContaining({ cantidadFinal: 150, motivo: 'Recuento físico' }),
         expect.anything()
       )
     })
@@ -317,6 +378,7 @@ describe('GestionarStockModal', () => {
   })
 
   it('flujo de transferencia: ACONDICIONADO -> DEPOSITO', async () => {
+    const uuidSpy = vi.spyOn(crypto, 'randomUUID').mockImplementation(() => { throw new Error('No disponible en HTTP') })
     const onClose = renderComponent()
     await selectLot()
     
@@ -340,6 +402,7 @@ describe('GestionarStockModal', () => {
         expect.anything()
       )
     })
+    uuidSpy.mockRestore()
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
@@ -407,16 +470,10 @@ describe('GestionarStockModal', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
-  it('shows configured presentations but blocks a conversion when Acondicionado is zero', async () => {
-    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue({
-      lotes: [
-        { id: 'l-amino', numero: 'A00298', fechaProduccion: '2026-01-01T00:00:00.000Z', fechaVencimiento: '2027-10-31T00:00:00.000Z', activo: true, stockTotal: 606, stockDeposito: 606, stockAcondicionado: 0 },
-      ],
-      ubicaciones: [
-        { id: 'u1', codigo: 'DEPOSITO', nombre: 'Depósito' },
-        { id: 'u2', codigo: 'ACONDICIONADO', nombre: 'Acondicionado' },
-      ],
-    } as any)
+  it('does not offer presentation conversion when Acondicionado is zero', async () => {
+    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue(stockResponse([
+      { id: 'l-amino', numero: 'A00298', fechaProduccion: '2026-01-01T00:00:00.000Z', fechaVencimiento: '2027-10-31T00:00:00.000Z', activo: true, stockTotal: 606, stockDeposito: 606, stockAcondicionado: 0 },
+    ]))
     vi.mocked(aleBetApi.stock.transferRules).mockResolvedValue({
       rules: [
         { id: 'rule-aves', label: 'Aves', tipo: 'PRESENTATION', targetProduct: { id: 'p-aves', nombre: 'AMINOÁCIDOS 1 L AVES' } },
@@ -427,16 +484,22 @@ describe('GestionarStockModal', () => {
 
     renderComponent()
     await selectLot('A00298')
-    fireEvent.click(screen.getByRole('button', { name: 'Preparar presentación' }))
+    expect(screen.queryByRole('button', { name: 'Preparar presentación' })).not.toBeInTheDocument()
+    expect(screen.getByText(/No hay stock en Acondicionado/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Cantidad a transferir')).not.toBeInTheDocument()
+  })
 
-    await waitFor(() => expect(screen.getByLabelText('Preparar como')).toBeInTheDocument())
-    expect(screen.getByRole('option', { name: 'Aves' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Equino' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Cerdos' })).toBeInTheDocument()
-    expect(screen.getByText('Disponible: 0 unidades en Acondicionado.')).toBeInTheDocument()
-    expect(screen.getByText('No hay stock en Acondicionado disponible para preparar esta presentación.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Confirmar transferencia' })).toBeDisabled()
-    expect(screen.getByLabelText('Cantidad a transferir')).toBeDisabled()
+  it('shows a converted lot already in Depósito without offering a second transfer', async () => {
+    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue(stockResponse([
+      { id: 'l-vacas', numero: 'EN0131', fechaProduccion: null, fechaVencimiento: '2026-09-01T15:00:00.000Z', activo: true, stockTotal: 72, stockDeposito: 72, stockAcondicionado: 0 },
+    ]))
+
+    renderComponent(vi.fn(), 'ENERGIZANTE 250 ML VACAS', 24)
+    await selectLot('EN0131')
+
+    expect(screen.getByText('72 unidades ya están en Depósito.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Enviar a depósito' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Cantidad a transferir')).not.toBeInTheDocument()
   })
 
   it.each([

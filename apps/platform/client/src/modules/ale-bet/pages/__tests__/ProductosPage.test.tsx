@@ -47,6 +47,25 @@ describe('ProductosPage', () => {
     mockRol('admin')
   })
 
+  it('muestra conteos por ubicación desde el inicio y los actualiza con los filtros', async () => {
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue([
+      createProducto({ id: 'p1', nombre: 'Producto uno', stockDeposito: 10, stockAcondicionado: 5, stockTotal: 15 }),
+      createProducto({ id: 'p2', nombre: 'Producto dos', stockDeposito: 0, stockAcondicionado: 7, stockTotal: 7 }),
+      createProducto({ id: 'p3', nombre: 'Producto tres', stockDeposito: 0, stockAcondicionado: 0, stockTotal: 0 }),
+    ])
+    renderPage()
+    await screen.findByText('Producto uno')
+    const metric = (name: string) => screen.getByText(name, { selector: 'p' }).parentElement!.parentElement!
+    expect(metric('Productos visibles')).toHaveTextContent('3')
+    expect(metric('Con stock en Depósito')).toHaveTextContent('1 producto')
+    expect(metric('Con stock en Acondicionado')).toHaveTextContent('2 productos')
+    expect(metric('Sin stock')).toHaveTextContent('1 producto')
+    fireEvent.change(screen.getByLabelText('Filtrar ubicación'), { target: { value: 'deposito' } })
+    expect(metric('Productos visibles')).toHaveTextContent('1')
+    expect(metric('Con stock en Acondicionado')).toHaveTextContent('1 producto')
+    expect(metric('Sin stock')).toHaveTextContent('0 productos')
+  })
+
   it('uses the canonical stock adjustment permission', () => {
     expect(readFileSync('src/modules/ale-bet/pages/ProductosPage.tsx', 'utf8')).not.toContain("'stock.adjust'")
   })
@@ -109,7 +128,7 @@ describe('ProductosPage', () => {
     const table = within(screen.getByTestId('productos-table'))
     expect(table.getByText('Producto A')).toBeInTheDocument()
     
-    expect(screen.queryByRole('button', { name: '+ Nuevo producto' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nuevo producto' })).not.toBeInTheDocument()
     expect(screen.queryAllByRole('button', { name: 'Editar' })).toHaveLength(0)
     expect(screen.queryAllByRole('button', { name: 'Eliminar' })).toHaveLength(0)
     expect(screen.queryAllByRole('button', { name: 'Gestionar stock' })).toHaveLength(0)
@@ -144,11 +163,31 @@ describe('ProductosPage', () => {
       expect(screen.getByText('Productos')).toBeInTheDocument()
     })
 
-    expect(screen.queryByRole('button', { name: '+ Nuevo producto' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nuevo producto' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Gestionar stock' }).length).toBeGreaterThanOrEqual(1)
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Gestionar stock' })[0])
     await waitFor(() => expect(screen.getByText('LOTE L-2024-001')).toBeInTheDocument())
+  })
+
+  it('abre el historial de lotes fuera del contenedor animado', async () => {
+    mockRol('encargado')
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue(createProductoList())
+
+    const { container } = render(
+      <MemoryRouter>
+        <div className="animate-content-enter">
+          <ProductosPage />
+        </div>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Historial de lotes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Historial de lotes' })
+
+    expect(dialog).toBeVisible()
+    expect(container.contains(dialog)).toBe(false)
+    expect(within(dialog).getByText('Seleccione un producto para ver el historial de sus lotes.')).toBeInTheDocument()
   })
 
   it('usuario con full grants (admin): ve acciones de productos y de stock, sin eliminar el catálogo', async () => {
@@ -160,7 +199,7 @@ describe('ProductosPage', () => {
       expect(screen.getByText('Productos')).toBeInTheDocument()
     })
 
-    expect(screen.getByRole('button', { name: '+ Nuevo producto' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Nuevo producto' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Editar' }).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryAllByRole('button', { name: 'Eliminar' })).toHaveLength(0)
     expect(screen.getAllByRole('button', { name: 'Gestionar stock' }).length).toBeGreaterThanOrEqual(1)
@@ -191,10 +230,10 @@ describe('ProductosPage', () => {
       expect(screen.getByText('Productos')).toBeInTheDocument()
     })
     
-    fireEvent.click(screen.getByRole('button', { name: '+ Nuevo producto' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Nuevo producto' }))
     
     await waitFor(() => {
-      expect(screen.getByText('Nuevo producto')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Nuevo producto' })).toBeInTheDocument()
     })
     
     expect(screen.queryByText(/SKU/i)).not.toBeInTheDocument()
@@ -208,7 +247,7 @@ describe('ProductosPage', () => {
     renderPage()
 
     await screen.findByText('Productos')
-    await user.click(screen.getByRole('button', { name: '+ Nuevo producto' }))
+    await user.click(screen.getByRole('button', { name: 'Nuevo producto' }))
     const inputs = screen.getAllByRole('spinbutton')
     const stockMinimo = inputs[0]
     const unidadesPorCaja = inputs[1]
@@ -276,6 +315,7 @@ describe('ProductosPage', () => {
         // Verificar visualmente en la tabla principal
         const row = screen.getByText('AMANTINA 500 ML').closest('tr')!
         expect(within(row).getByText('80')).toBeInTheDocument()
+        expect(within(row).getByRole('img', { name: 'Distribución: 40 en Depósito y 40 en Acondicionado' })).toBeInTheDocument()
         const forties = within(row).getAllByText('40')
         expect(forties.length).toBeGreaterThanOrEqual(2) // Al menos deposito y acondicionado
 
@@ -289,13 +329,32 @@ describe('ProductosPage', () => {
         
         // Verificar lotes 
         const lote1 = screen.getByText('LOTE AM0140').parentElement!.parentElement!
-        expect(within(lote1).getAllByText('40').length).toBeGreaterThanOrEqual(2) // deposito, total
+        expect(within(lote1).getByText('40')).toBeInTheDocument() // depósito
+        expect(within(lote1).getByText('Total: 40 unidades')).toBeInTheDocument()
         expect(within(lote1).getByText('0')).toBeInTheDocument() // acondicionado
         
         const lote2 = screen.getByText('LOTE AM0141').parentElement!.parentElement!
-        expect(within(lote2).getAllByText('40').length).toBeGreaterThanOrEqual(2) // acondicionado, total
+        expect(within(lote2).getByText('40')).toBeInTheDocument() // acondicionado
+        expect(within(lote2).getByText('Total: 40 unidades')).toBeInTheDocument()
         expect(within(lote2).getByText('0')).toBeInTheDocument() // deposito
       })
     }
+
+    it('filtra por ubicación y busca por número de lote', async () => {
+      mockRol('encargado')
+      vi.mocked(aleBetApi.productos.list).mockResolvedValue([
+        mockProductoAMANTINA,
+        createProducto({ id: 'otro', nombre: 'OTRO PRODUCTO', stockDeposito: 10, stockAcondicionado: 0, stockTotal: 10 }),
+      ])
+      renderPage()
+      await screen.findByText('AMANTINA 500 ML')
+      fireEvent.change(screen.getByLabelText('Filtrar ubicación'), { target: { value: 'acondicionado' } })
+      expect(screen.getByText('AMANTINA 500 ML')).toBeInTheDocument()
+      expect(screen.queryByText('OTRO PRODUCTO')).not.toBeInTheDocument()
+      fireEvent.change(screen.getByPlaceholderText('Buscar producto o lote con stock...'), { target: { value: 'AM0141' } })
+      expect(within(screen.getByTestId('productos-table')).getByText('AMANTINA 500 ML')).toBeInTheDocument()
+      fireEvent.change(screen.getByPlaceholderText('Buscar producto o lote con stock...'), { target: { value: 'INEXISTENTE' } })
+      expect(screen.queryByText('AMANTINA 500 ML')).not.toBeInTheDocument()
+    })
   })
 })

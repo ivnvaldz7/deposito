@@ -59,4 +59,4 @@ Cargar una única vez el stock inicial aprobado en `platform_prod` desde el mani
 - Tests de snapshot, adapter Google, sync directa y ciclo de vida de lotes: 4 archivos / 43 tests — PASS.
 - Revisión independiente del importador y sus salvaguardas: PASS.
 
-No se ejecutaron seeds, SQL destructivo, carga de pedidos ni modificaciones de producto. No se hizo stage, receipt, commit ni push.
+No se ejecutaron seeds, SQL destructivo, carga de pedidos ni modificaciones de producto. No se hizo stage, commit ni push.

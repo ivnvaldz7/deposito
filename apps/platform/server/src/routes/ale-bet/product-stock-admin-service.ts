@@ -73,6 +73,7 @@ export async function adjustManagedStock(
     motivo?: string
     fechaEfectiva?: string
     idempotencyKey: string
+    produccion?: Prisma.InputJsonObject
     tipoMovimiento?: TipoMovimiento
   },
 ) {
@@ -134,6 +135,7 @@ export async function adjustManagedStock(
   if (delta === 0) return { saldo, movimiento: null, anterior, nuevo: input.cantidadFinal, delta }
 
   const referencia = JSON.stringify({
+    ...(input.produccion && { produccion: input.produccion }),
     operacion: input.tipoMovimiento === TipoMovimiento.SALDO_APERTURA ? 'SALDO_APERTURA' : 'AJUSTE_PRODUCTO',
     anterior,
     nuevo: input.cantidadFinal,

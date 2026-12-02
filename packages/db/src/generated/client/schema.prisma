@@ -128,21 +128,25 @@ model IdempotencyRecord {
 // ─── Ale-Bet schema ──────────────────────────────────────────────────────────
 
 model Producto {
-  id                  String                  @id @default(cuid())
-  nombre              String
-  sku                 String                  @unique
-  stockMinimo         Int?
-  unidadesPorCaja     Int
-  activo              Boolean                 @default(true)
-  createdAt           DateTime                @default(now())
-  updatedAt           DateTime                @updatedAt
-  lotes               Lote[]
-  itemsPedido         ItemPedido[]
-  saldos              SaldoStock[]
-  projectionOutbox    StockProjectionOutbox[]
-  aliases             ProductAlias[]
-  sourceTransferRules ProductoTransferRule[]  @relation("TransferRuleSource")
-  targetTransferRules ProductoTransferRule[]  @relation("TransferRuleTarget")
+  id                               String                           @id @default(cuid())
+  nombre                           String
+  sku                              String                           @unique
+  prefijoLote                      String?
+  stockMinimo                      Int?
+  unidadesPorCaja                  Int
+  activo                           Boolean                          @default(true)
+  createdAt                        DateTime                         @default(now())
+  updatedAt                        DateTime                         @updatedAt
+  lotes                            Lote[]
+  itemsPedido                      ItemPedido[]
+  saldos                           SaldoStock[]
+  projectionOutbox                 StockProjectionOutbox[]
+  aliases                          ProductAlias[]
+  sourceTransferRules              ProductoTransferRule[]           @relation("TransferRuleSource")
+  targetTransferRules              ProductoTransferRule[]           @relation("TransferRuleTarget")
+  cajasEmbalaje                    CajaEmbalaje[]
+  configuracionesAcondicionamiento ConfiguracionAcondicionamiento[]
+  ordenesMultiinsumo               OrdenProduccionMulti[]
 
   @@schema("ale_bet")
 }
@@ -562,12 +566,20 @@ model User {
   movimientos                   Movimiento[]
   insumoPendientes              InsumoPendiente[]
   zeroxMovimientos              ZeroxMovimiento[]
+  pedidosProveedorEstuches      PedidoProveedorEstuche[]
+  entregasProveedorEstuches     EntregaProveedorEstuche[]
+  pedidosReposicionZerox        PedidoReposicionZerox[]
+  eventosReposicionZerox        EventoReposicionZerox[]
+  cancelacionesReposicionZerox  PedidoReposicionZerox[]          @relation("ReposicionZeroxCancelador")
   ordenesComoSolicitante        OrdenProduccion[]                @relation("OrdenesComoSolicitante")
   ordenesComoAprobador          OrdenProduccion[]                @relation("OrdenesComoAprobador")
   auditoriasCatalogo            AuditoriaCatalogoProducto[]
   importacionesInicialesEstuche ImportacionInicialEstucheBatch[]
   partidasSolicitadas           PartidaProduccion[]
   partidasConfirmadas           PartidaProduccion[]              @relation("PartidasConfirmadas")
+  movimientosCajasEmbalaje      MovimientoCajaEmbalaje[]
+  ordenesMultiSolicitadas       OrdenProduccionMulti[]           @relation("MultiSolicitante")
+  ordenesMultiConfirmadas       OrdenProduccionMulti[]           @relation("MultiConfirmador")
 
   @@map("users")
   @@schema("deposito")
@@ -628,8 +640,9 @@ model ActaItem {
   mercado               Mercado? // solo para categoría estuche/etiqueta
   createdAt             DateTime           @default(now()) @map("created_at")
 
-  acta     Acta              @relation(fields: [actaId], references: [id], onDelete: Cascade)
-  producto DepositoProducto? @relation(fields: [productoId], references: [id])
+  acta                  Acta                   @relation(fields: [actaId], references: [id], onDelete: Cascade)
+  producto              DepositoProducto?      @relation(fields: [productoId], references: [id])
+  eventoReposicionZerox EventoReposicionZerox?
 
   @@index([productoId])
   @@map("acta_items")
@@ -750,8 +763,9 @@ model InventarioEstuche {
   cantidad   Int      @default(0)
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  producto               DepositoProducto?              @relation(fields: [productoId], references: [id])
-  importacionInicialItem ImportacionInicialEstucheItem?
+  producto                         DepositoProducto?                @relation(fields: [productoId], references: [id])
+  importacionInicialItem           ImportacionInicialEstucheItem?
+  configuracionesAcondicionamiento ConfiguracionAcondicionamiento[]
 
   @@unique([articulo, mercado])
   @@unique([productoId, mercado])
@@ -772,7 +786,8 @@ model InventarioEtiqueta {
   cantidad   Int      @default(0)
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  producto DepositoProducto? @relation(fields: [productoId], references: [id])
+  producto                         DepositoProducto?                @relation(fields: [productoId], references: [id])
+  configuracionesAcondicionamiento ConfiguracionAcondicionamiento[]
 
   @@unique([articulo, mercado])
   @@unique([productoId, mercado])
@@ -795,7 +810,8 @@ model InventarioFrasco {
   total           Int      @default(0)
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  producto DepositoProducto? @relation(fields: [productoId], references: [id])
+  producto                         DepositoProducto?                @relation(fields: [productoId], references: [id])
+  configuracionesAcondicionamiento ConfiguracionAcondicionamiento[]
 
   @@unique([productoId])
   @@index([productoId])
@@ -906,8 +922,9 @@ model ZeroxMovimiento {
   usuarioId       String   @map("usuario_id")
   observacion     String?
 
-  producto DepositoProducto @relation(fields: [productoId], references: [id], onDelete: Restrict)
-  usuario  User             @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+  producto              DepositoProducto       @relation(fields: [productoId], references: [id], onDelete: Restrict)
+  usuario               User                   @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+  eventoReposicionZerox EventoReposicionZerox?
 
   @@index([productoId, registradoAt])
   @@index([fechaMovimiento, registradoAt])
@@ -919,6 +936,134 @@ enum EstadoPendiente {
   en_esterilizacion
   recibido
 
+  @@schema("deposito")
+}
+
+// Pedidos externos a Esteban. Sus entregas no modifican el inventario local.
+model PedidoProveedorEstuche {
+  id             String    @id @default(uuid())
+  claveOperacion String    @unique @map("clave_operacion")
+  solicitudHash  String    @map("solicitud_hash")
+  referencia     String?
+  fechaPedido    DateTime  @map("fecha_pedido") @db.Date
+  observacion    String?
+  usuarioId      String    @map("usuario_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  completadoAt   DateTime? @map("completado_at")
+
+  usuario User                         @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+  items   PedidoProveedorEstucheItem[]
+
+  @@index([completadoAt, createdAt])
+  @@map("pedido_proveedor_estuches")
+  @@schema("deposito")
+}
+
+model PedidoProveedorEstucheItem {
+  id               String  @id @default(uuid())
+  pedidoId         String  @map("pedido_id")
+  productoId       String  @map("producto_id")
+  nombreProducto   String  @map("nombre_producto")
+  mercado          Mercado
+  cantidad         Int
+  cantidadRecibida Int     @default(0) @map("cantidad_recibida")
+
+  pedido   PedidoProveedorEstuche    @relation(fields: [pedidoId], references: [id], onDelete: Restrict)
+  producto DepositoProducto          @relation(fields: [productoId], references: [id], onDelete: Restrict)
+  entregas EntregaProveedorEstuche[]
+
+  @@unique([pedidoId, productoId, mercado])
+  @@index([productoId, mercado])
+  @@map("pedido_proveedor_estuche_items")
+  @@schema("deposito")
+}
+
+model EntregaProveedorEstuche {
+  id             String   @id @default(uuid())
+  claveOperacion String   @unique @map("clave_operacion")
+  solicitudHash  String   @map("solicitud_hash")
+  itemId         String   @map("item_id")
+  cantidad       Int
+  fechaEntrega   DateTime @map("fecha_entrega") @db.Date
+  registradoAt   DateTime @default(now()) @map("registrado_at")
+  usuarioId      String   @map("usuario_id")
+  observacion    String?
+
+  item    PedidoProveedorEstucheItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  usuario User                       @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+
+  @@index([itemId, registradoAt])
+  @@map("entrega_proveedor_estuches")
+  @@schema("deposito")
+}
+
+// Pedidos de frascos/tapas a ZEROX; los despachos y recepciones son eventos distintos.
+model PedidoReposicionZerox {
+  id                String    @id @default(uuid())
+  claveOperacion    String    @unique @map("clave_operacion")
+  solicitudHash     String    @map("solicitud_hash")
+  referencia        String?
+  fechaPedido       DateTime  @map("fecha_pedido") @db.Date
+  observacion       String?
+  usuarioId         String    @map("usuario_id")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  completadaAt      DateTime? @map("completada_at")
+  canceladaAt       DateTime? @map("cancelada_at")
+  motivoCancelacion String?   @map("motivo_cancelacion")
+  claveCancelacion  String?   @unique @map("clave_cancelacion")
+  hashCancelacion   String?   @map("hash_cancelacion")
+  canceladaPorId    String?   @map("cancelada_por_id")
+
+  usuario      User                        @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+  canceladaPor User?                       @relation("ReposicionZeroxCancelador", fields: [canceladaPorId], references: [id], onDelete: Restrict)
+  items        PedidoReposicionZeroxItem[]
+
+  @@index([canceladaAt, createdAt])
+  @@map("pedidos_reposicion_zerox")
+  @@schema("deposito")
+}
+
+model PedidoReposicionZeroxItem {
+  id                 String @id @default(uuid())
+  pedidoId           String @map("pedido_id")
+  productoId         String @map("producto_id")
+  nombreProducto     String @map("nombre_producto")
+  categoria          String
+  cantidadSolicitada Int    @map("cantidad_solicitada")
+  cantidadDespachada Int    @default(0) @map("cantidad_despachada")
+  cantidadRecibida   Int    @default(0) @map("cantidad_recibida")
+
+  pedido   PedidoReposicionZerox   @relation(fields: [pedidoId], references: [id], onDelete: Restrict)
+  producto DepositoProducto        @relation(fields: [productoId], references: [id], onDelete: Restrict)
+  eventos  EventoReposicionZerox[]
+
+  @@unique([pedidoId, productoId])
+  @@index([productoId])
+  @@map("pedido_reposicion_zerox_items")
+  @@schema("deposito")
+}
+
+model EventoReposicionZerox {
+  id                String   @id @default(uuid())
+  claveOperacion    String   @unique @map("clave_operacion")
+  solicitudHash     String   @map("solicitud_hash")
+  itemId            String   @map("item_id")
+  tipo              String
+  cantidad          Int
+  fecha             DateTime @db.Date
+  registradoAt      DateTime @default(now()) @map("registrado_at")
+  usuarioId         String   @map("usuario_id")
+  observacion       String?
+  zeroxMovimientoId String?  @unique @map("zerox_movimiento_id")
+  actaItemId        String?  @unique @map("acta_item_id")
+
+  item            PedidoReposicionZeroxItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  usuario         User                      @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+  zeroxMovimiento ZeroxMovimiento?          @relation(fields: [zeroxMovimientoId], references: [id], onDelete: Restrict)
+  actaItem        ActaItem?                 @relation(fields: [actaItemId], references: [id], onDelete: Restrict)
+
+  @@index([itemId, registradoAt])
+  @@map("eventos_reposicion_zerox")
   @@schema("deposito")
 }
 
@@ -1006,9 +1151,142 @@ model DepositoProducto {
   importacionesInicialesEstuche ImportacionInicialEstucheItem[]
   itemsSolicitud                ItemSolicitud[]
   zeroxMovimientos              ZeroxMovimiento[]
+  pedidosProveedorEstucheItems  PedidoProveedorEstucheItem[]
+  pedidosReposicionZeroxItems   PedidoReposicionZeroxItem[]
 
   @@unique([nombreCompleto, categoria, mercado])
   @@map("productos")
+  @@schema("deposito")
+}
+
+// Cajas de cartón para producto terminado: independientes de frascos vacíos.
+model CajaEmbalaje {
+  id              String   @id @default(uuid())
+  codigo          String   @unique
+  nombre          String
+  productoFinalId String   @map("producto_final_id")
+  frascosPorCaja  Int      @map("frascos_por_caja")
+  activo          Boolean  @default(true)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  productoFinal   Producto                         @relation(fields: [productoFinalId], references: [id], onDelete: Restrict)
+  inventario      InventarioCajaEmbalaje?
+  movimientos     MovimientoCajaEmbalaje[]
+  configuraciones ConfiguracionAcondicionamiento[]
+
+  @@index([productoFinalId, activo])
+  @@map("cajas_embalaje")
+  @@schema("deposito")
+}
+
+model InventarioCajaEmbalaje {
+  id        String       @id @default(uuid())
+  cajaId    String       @unique @map("caja_id")
+  cantidad  Int          @default(0)
+  updatedAt DateTime     @updatedAt @map("updated_at")
+  caja      CajaEmbalaje @relation(fields: [cajaId], references: [id], onDelete: Restrict)
+
+  @@map("inventario_cajas_embalaje")
+  @@schema("deposito")
+}
+
+model MovimientoCajaEmbalaje {
+  id              String       @id @default(uuid())
+  claveOperacion  String       @unique @map("clave_operacion")
+  cajaId          String       @map("caja_id")
+  tipo            String
+  cantidad        Int
+  delta           Int
+  saldoResultante Int          @map("saldo_resultante")
+  referenciaId    String?      @map("referencia_id")
+  motivo          String
+  usuarioId       String       @map("usuario_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  caja            CajaEmbalaje @relation(fields: [cajaId], references: [id], onDelete: Restrict)
+  usuario         User         @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+
+  @@index([cajaId, createdAt])
+  @@map("movimientos_cajas_embalaje")
+  @@schema("deposito")
+}
+
+model ConfiguracionAcondicionamiento {
+  id                   String   @id @default(uuid())
+  productoFinalId      String   @map("producto_final_id")
+  nombre               String
+  unidadesPorLote      Int      @map("unidades_por_lote")
+  frascoInventarioId   String   @map("frasco_inventario_id")
+  etiquetaInventarioId String   @map("etiqueta_inventario_id")
+  estucheInventarioId  String   @map("estuche_inventario_id")
+  cajaId               String   @map("caja_id")
+  activo               Boolean  @default(true)
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  productoFinal Producto               @relation(fields: [productoFinalId], references: [id], onDelete: Restrict)
+  frasco        InventarioFrasco       @relation(fields: [frascoInventarioId], references: [id], onDelete: Restrict)
+  etiqueta      InventarioEtiqueta     @relation(fields: [etiquetaInventarioId], references: [id], onDelete: Restrict)
+  estuche       InventarioEstuche      @relation(fields: [estucheInventarioId], references: [id], onDelete: Restrict)
+  caja          CajaEmbalaje           @relation(fields: [cajaId], references: [id], onDelete: Restrict)
+  ordenes       OrdenProduccionMulti[]
+
+  @@index([productoFinalId, activo])
+  @@map("configuraciones_acondicionamiento")
+  @@schema("deposito")
+}
+
+enum ModoOrdenMulti {
+  POR_LOTE
+  MANUAL
+
+  @@schema("deposito")
+}
+
+enum EstadoOrdenMulti {
+  solicitada
+  confirmada
+
+  @@schema("deposito")
+}
+
+model OrdenProduccionMulti {
+  id              String                          @id @default(uuid())
+  productoFinalId String                          @map("producto_final_id")
+  configuracionId String?                         @map("configuracion_id")
+  modo            ModoOrdenMulti
+  cantidadLotes   Int?                            @map("cantidad_lotes")
+  estado          EstadoOrdenMulti                @default(solicitada)
+  solicitadaPorId String                          @map("solicitada_por_id")
+  confirmadaPorId String?                         @map("confirmada_por_id")
+  confirmedAt     DateTime?                       @map("confirmed_at")
+  createdAt       DateTime                        @default(now()) @map("created_at")
+  productoFinal   Producto                        @relation(fields: [productoFinalId], references: [id], onDelete: Restrict)
+  configuracion   ConfiguracionAcondicionamiento? @relation(fields: [configuracionId], references: [id], onDelete: Restrict)
+  solicitante     User                            @relation("MultiSolicitante", fields: [solicitadaPorId], references: [id], onDelete: Restrict)
+  confirmador     User?                           @relation("MultiConfirmador", fields: [confirmadaPorId], references: [id], onDelete: Restrict)
+  items           OrdenProduccionMultiItem[]
+
+  @@index([estado, createdAt])
+  @@map("ordenes_produccion_multi")
+  @@schema("deposito")
+}
+
+model OrdenProduccionMultiItem {
+  id                String               @id @default(uuid())
+  ordenId           String               @map("orden_id")
+  tipo              String
+  inventarioId      String               @map("inventario_id")
+  productoNombre    String               @map("producto_nombre")
+  cantidadCalculada Int                  @map("cantidad_calculada")
+  cantidadFinal     Int                  @map("cantidad_final")
+  motivoAjuste      String?              @map("motivo_ajuste")
+  ajustadaPorId     String?              @map("ajustada_por_id")
+  ajustadaAt        DateTime?            @map("ajustada_at")
+  orden             OrdenProduccionMulti @relation(fields: [ordenId], references: [id], onDelete: Cascade)
+
+  @@index([ordenId])
+  @@map("ordenes_produccion_multi_items")
   @@schema("deposito")
 }
 

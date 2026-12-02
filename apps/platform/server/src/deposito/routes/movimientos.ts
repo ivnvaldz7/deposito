@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express'
 import type { Prisma } from '@platform/db'
-import { DepositoTipoMovimiento } from '@platform/db'
+import { Categoria, DepositoTipoMovimiento } from '@platform/db'
 import { prisma } from '../lib/prisma'
 import { authenticate } from '../middleware/auth'
 import { requirePermission } from '../../middlewares/require-permission'
@@ -8,7 +8,7 @@ import { requirePermission } from '../../middlewares/require-permission'
 const router = Router()
 
 const TIPOS_VALIDOS = Object.values(DepositoTipoMovimiento)
-const CATEGORIAS_VALIDAS = ['droga', 'estuche', 'etiqueta', 'frasco'] as const
+const CATEGORIAS_VALIDAS = Object.values(Categoria)
 
 // GET /api/movimientos — listar con filtros opcionales
 router.get('/', authenticate, requirePermission('deposito', 'movimientos.read'), async (req: Request, res: Response): Promise<void> => {
@@ -22,11 +22,11 @@ router.get('/', authenticate, requirePermission('deposito', 'movimientos.read'),
 
   if (categoria && typeof categoria === 'string') {
     if (categoria === 'mp') {
-      where.categoria = 'droga' as any
+      where.categoria = 'droga'
     } else if (categoria === 'me') {
-      where.categoria = { in: ['estuche', 'etiqueta', 'frasco'] } as any
-    } else if (CATEGORIAS_VALIDAS.includes(categoria as typeof CATEGORIAS_VALIDAS[number])) {
-      where.categoria = categoria as any
+      where.categoria = { in: ['estuche', 'etiqueta', 'frasco', 'material_empaque'] }
+    } else if (CATEGORIAS_VALIDAS.includes(categoria as Categoria)) {
+      where.categoria = categoria as Categoria
     }
   }
 

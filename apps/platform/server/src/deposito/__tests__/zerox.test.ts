@@ -40,8 +40,10 @@ const data = vi.hoisted(() => {
   }
   return { productoId, tapaId, products, movements, prisma }
 })
+const sheets = vi.hoisted(() => ({ sync: vi.fn() }))
 
 vi.mock('../lib/prisma', () => ({ prisma: data.prisma }))
+vi.mock('../services/stock-sheets-projection', () => ({ syncDepositoStockSheetsAfterCommit: sheets.sync }))
 vi.mock('../middleware/auth', () => ({ authenticate: (req: { depositoUser?: { id: string } }, _res: unknown, next: () => void) => { req.depositoUser = { id: 'user-1' }; next() } }))
 vi.mock('../../middlewares/require-permission', () => ({ requirePermission: (_app: string, permission: string) => (req: { headers: Record<string, string> }, res: { status: (code: number) => { json: (body: unknown) => void } }, next: () => void) => {
   if (permission === 'pendientes.manage' && req.headers['x-test-role'] !== 'encargado') { res.status(403).json({ message: 'Sin permiso' }); return }
@@ -90,6 +92,7 @@ describe('API ZEROX', () => {
     expect(result.body.usuarioId).toBe('user-1')
     expect(data.movements).toHaveLength(1)
     expect(data.prisma.$queryRaw).toHaveBeenCalledOnce()
+    expect(sheets.sync).toHaveBeenCalledOnce()
   })
 
   it('reintenta la misma clave sin duplicar el saldo', async () => {

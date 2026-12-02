@@ -64,10 +64,26 @@ describe('ALEBET-01 physical rollout', () => {
   }, 30000)
 
   afterAll(async () => {
-    await Promise.all([clean?.end(), blocked?.end()])
-    if (admin) for (const database of databases) await admin.query(`DROP DATABASE IF EXISTS ${quote(database)}`)
-    await admin?.end()
-  })
+    try {
+      const clients = [clean, blocked].filter((client): client is Client => Boolean(client))
+      await Promise.allSettled(clients.map(async (client) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([client.end(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Timed out closing ALEBET-01 test connection')), 15000) })])
+        } finally { if (timer) clearTimeout(timer) }
+      }))
+      clean = undefined
+      blocked = undefined
+      if (admin) {
+        for (const database of databases) await admin.query(`DROP DATABASE IF EXISTS ${quote(database)} WITH (FORCE)`)
+        const remaining = await admin.query<{ datname: string }>('SELECT datname FROM pg_database WHERE datname = ANY($1::text[])', [databases])
+        if (remaining.rowCount) throw new Error(`ALEBET-01 test databases remain: ${remaining.rows.map((row) => row.datname).join(', ')}`)
+      }
+    } finally {
+      await admin?.end()
+      admin = undefined
+    }
+  }, 120000)
 
   it('creates additive reservation, audit, remito and transport tables with final states', async () => {
     if (!clean) throw new Error('Clean client unavailable')

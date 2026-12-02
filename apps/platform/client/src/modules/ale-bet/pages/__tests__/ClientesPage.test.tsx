@@ -78,6 +78,23 @@ describe('ClientesPage', () => {
     expect(tabla().getByText('Cliente B')).toBeInTheDocument()
   })
 
+  it('finds and reactivates an inactive client without showing them as active', async () => {
+    const inactivo = createCliente({ nombre: 'DISTRIBUIDORA CAÑUELAS', activo: false })
+    vi.mocked(aleBetApi.clientes.list).mockResolvedValue([inactivo])
+    vi.mocked(aleBetApi.clientes.update).mockResolvedValue({ ...inactivo, activo: true })
+    renderPage()
+    await waitFor(() => expect(tabla().getByText('DISTRIBUIDORA CAÑUELAS')).toBeInTheDocument())
+    expect(tabla().getByText('Inactivo')).toBeInTheDocument()
+    expect(aleBetApi.clientes.list).toHaveBeenCalledWith(true)
+    fireEvent.change(screen.getByLabelText('Estado de actividad'), { target: { value: 'activos' } })
+    expect(screen.queryByTestId('clientes-table')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Estado de actividad'), { target: { value: 'inactivos' } })
+    fireEvent.click(tabla().getByRole('button', { name: 'Editar' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Activar' }))
+    fireEvent.click(within(screen.getByTestId('confirm-dialog')).getByRole('button', { name: 'Activar' }))
+    await waitFor(() => expect(aleBetApi.clientes.update).toHaveBeenCalledWith(inactivo.id, { activo: true }))
+  })
+
   it('shows empty state', async () => {
     vi.mocked(aleBetApi.clientes.list).mockResolvedValue([])
     renderPage()
@@ -161,6 +178,45 @@ describe('ClientesPage', () => {
 
     await waitFor(() => expect(aleBetApi.clientes.update).toHaveBeenCalledWith('cliente-1', { activo: false }))
     await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Cliente desactivado'))
+  })
+
+  it('saves client changes and refreshes the linked operational views', async () => {
+    const original = createCliente({ direccion: 'Av. Anterior 100' })
+    const actualizado = createCliente({ nombre: 'Cliente Actualizado', direccion: 'Av. Nueva 500' })
+    vi.mocked(aleBetApi.clientes.list)
+      .mockResolvedValueOnce([original])
+      .mockResolvedValueOnce([actualizado])
+    vi.mocked(aleBetApi.clientes.update).mockResolvedValue(actualizado)
+    renderPage()
+
+    await waitFor(() => expect(tabla().getByText('Cliente A')).toBeInTheDocument())
+    fireEvent.click(tabla().getByRole('button', { name: 'Editar' }))
+
+    const modal = within(screen.getByRole('dialog'))
+    fireEvent.change(modal.getByLabelText('Nombre'), { target: { value: 'Cliente Actualizado' } })
+    fireEvent.change(modal.getByLabelText('Dirección'), { target: { value: 'Av. Nueva 500' } })
+    fireEvent.click(modal.getByRole('button', { name: 'Guardar' }))
+
+    await waitFor(() => expect(aleBetApi.clientes.update).toHaveBeenCalledWith(
+      'cliente-1',
+      expect.objectContaining({ nombre: 'Cliente Actualizado', direccion: 'Av. Nueva 500' }),
+    ))
+    await waitFor(() => expect(vi.mocked(aleBetApi.clientes.list)).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Cliente actualizado')
+  })
+
+  it('keeps the form open and explains when saving fails because the session expired', async () => {
+    vi.mocked(aleBetApi.clientes.list).mockResolvedValue([createCliente()])
+    vi.mocked(aleBetApi.clientes.update).mockRejectedValue(new ApiError(401, 'Token inválido o expirado'))
+    renderPage()
+
+    await waitFor(() => expect(tabla().getByText('Cliente A')).toBeInTheDocument())
+    fireEvent.click(tabla().getByRole('button', { name: 'Editar' }))
+    const modal = within(screen.getByRole('dialog'))
+    fireEvent.click(modal.getByRole('button', { name: 'Guardar' }))
+
+    await waitFor(() => expect(modal.getByRole('alert')).toHaveTextContent('La sesión venció o se reinició el servidor'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('vendedor sees read-only list with pending hint and no edit/validate buttons', async () => {

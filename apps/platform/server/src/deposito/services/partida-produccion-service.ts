@@ -1,4 +1,6 @@
 import { Prisma, PrismaClient, Mercado } from '@platform/db'
+import { isOpeningDrugLot } from './droga-inventory-service'
+import { descomponerTotalFrasco } from '../lib/frasco-stock'
 
 export class PartidaError extends Error {
   constructor(public readonly code: 'NOT_FOUND' | 'INVALID' | 'CONFLICT', message: string) { super(message) }
@@ -137,7 +139,12 @@ export class PartidaProduccionService {
           for (const lote of plan.lotes ?? []) {
             if (restante <= 0) break
             const tomado = Math.min(lote.cantidad, restante)
-            await tx.inventarioDroga.update({ where: { id: lote.id }, data: { cantidad: { decrement: tomado } } })
+            const cantidadRestante = lote.cantidad - tomado
+            if (cantidadRestante === 0 && isOpeningDrugLot(lote.lote)) {
+              await tx.inventarioDroga.delete({ where: { id: lote.id } })
+            } else {
+              await tx.inventarioDroga.update({ where: { id: lote.id }, data: { cantidad: { decrement: tomado } } })
+            }
             await tx.movimiento.create({ data: { tipo: 'egreso_partida', categoria: 'droga', productoNombre: item.producto.nombreCompleto, productoId: item.productoId, lote: lote.lote, cantidad: -tomado, referenciaId: id, referenciaTipo: 'partida', createdBy: actorId } })
             restante -= tomado
           }
@@ -146,7 +153,8 @@ export class PartidaProduccionService {
         if (item.producto.categoria === 'frasco') {
           const inv = await tx.inventarioFrasco.findUniqueOrThrow({ where: { id: plan.inventoryId } })
           const total = inv.total - cantidad
-          await tx.inventarioFrasco.update({ where: { id: inv.id }, data: { total, cantidadCajas: Math.floor(total / inv.unidadesPorCaja) } })
+          const saldo = descomponerTotalFrasco(total, inv.unidadesPorCaja)
+          await tx.inventarioFrasco.update({ where: { id: inv.id }, data: { total: saldo.total, cantidadCajas: saldo.cantidadCajas, unidadesSueltas: saldo.unidadesSueltas } })
         } else if (item.producto.categoria === 'estuche') {
           await tx.inventarioEstuche.update({ where: { id: plan.inventoryId }, data: { cantidad: { decrement: cantidad } } })
         } else {

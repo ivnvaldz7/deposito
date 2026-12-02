@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FileText, Plus, Trash2 } from 'lucide-react'
+import { FileText, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { toast } from '@/lib/toast'
+import { ApiError } from '@/lib/api-client'
+import { findApproximateMatches } from '@/lib/approximate-search'
 import { descargarRemitoPdf } from '../queries/use-remitos'
 import { useClientes } from '../queries/use-clientes'
 import { useProductos } from '../queries/use-productos'
@@ -11,7 +13,7 @@ import { useCrearRemitoManual, useRemitosManuales } from '../queries/use-pedidos
 import { useActualizarRemitoConfiguracion, useRemitoConfiguracion } from '../queries/use-remito-configuracion'
 import type { CrearRemitoManualInput } from '../lib/api'
 
-type ItemForm = { productoId: string; cantidad: number }
+type ItemForm = { productoId: string; cantidad: string }
 type ClienteNuevoForm = {
   nombre: string
   direccion: string
@@ -43,26 +45,27 @@ export default function RemitosManualesPage() {
   const [crearCliente, setCrearCliente] = useState(false)
   const [clienteNuevo, setClienteNuevo] = useState<ClienteNuevoForm>(EMPTY_CLIENTE)
   const [items, setItems] = useState<ItemForm[]>([])
-  const [productoParaAgregar, setProductoParaAgregar] = useState('')
   const [transportistaId, setTransportistaId] = useState('')
   const [ocasional, setOcasional] = useState(false)
   const [transporteOcasional, setTransporteOcasional] = useState({ nombre: '', direccion: '' })
   const [correlativoInicial, setCorrelativoInicial] = useState('')
+  const [direccionEntrega, setDireccionEntrega] = useState('')
+  const [emisionError, setEmisionError] = useState<string | null>(null)
+  const [emitiendo, setEmitiendo] = useState(false)
+  const emisionEnCurso = useRef(false)
+  const idempotencyRef = useRef<{ fingerprint: string; key: string; uncertain: boolean } | null>(null)
 
   const clienteSeleccionado = useMemo(() => clientes.find((cliente) => cliente.id === clienteId), [clientes, clienteId])
   const itemsConProducto = useMemo(() => items.map((item) => ({ ...item, producto: productos.find((producto) => producto.id === item.productoId) })).filter((item) => item.producto), [items, productos])
 
-  function agregarProducto() {
-    if (!productoParaAgregar) return
-    setItems((current) => current.some((item) => item.productoId === productoParaAgregar)
+  function agregarProducto(productoId: string) {
+    setItems((current) => current.some((item) => item.productoId === productoId)
       ? current
-      : [...current, { productoId: productoParaAgregar, cantidad: 1 }])
-    setProductoParaAgregar('')
+      : [...current, { productoId, cantidad: '1' }])
   }
 
   function actualizarCantidad(productoId: string, value: string) {
-    const cantidad = Math.max(1, Math.floor(Number(value) || 1))
-    setItems((current) => current.map((item) => item.productoId === productoId ? { ...item, cantidad } : item))
+    setItems((current) => current.map((item) => item.productoId === productoId ? { ...item, cantidad: value.replace(/\D/g, '') } : item))
   }
 
   async function guardarNumeracionInicial() {
@@ -81,6 +84,8 @@ export default function RemitosManualesPage() {
   }
 
   async function emitir() {
+    if (emisionEnCurso.current) return
+    setEmisionError(null)
     if ((!crearCliente && !clienteId) || (crearCliente && !clienteNuevo.nombre.trim())) {
       toast.error('Seleccioná un cliente o cargá el nombre del nuevo cliente.')
       return
@@ -89,12 +94,26 @@ export default function RemitosManualesPage() {
       toast.error('Agregá al menos un producto.')
       return
     }
+    if (items.some((item) => !/^[1-9]\d*$/.test(item.cantidad) || !Number.isSafeInteger(Number(item.cantidad)))) {
+      toast.error('Ingresá una cantidad entera mayor que cero para cada producto.')
+      return
+    }
     if (configuracion?.proximoCorrelativo === null) {
       toast.error('Configurá primero el próximo número de remito.')
       return
     }
     if (ocasional && (!transporteOcasional.nombre.trim() || !transporteOcasional.direccion.trim())) {
       toast.error('Completá nombre y dirección del transporte ocasional.')
+      return
+    }
+    const domicilioCliente = crearCliente ? clienteNuevo.direccion.trim() : clienteSeleccionado?.direccion?.trim() ?? ''
+    const domicilioDirecto = domicilioCliente || direccionEntrega.trim()
+    if (!ocasional && !transportistaId && !domicilioDirecto) {
+      setEmisionError('Ingresá una dirección de entrega o elegí un transporte antes de emitir.')
+      return
+    }
+    if (!ocasional && !transportistaId && domicilioDirecto.length < 2) {
+      setEmisionError('La dirección de entrega debe tener al menos 2 caracteres.')
       return
     }
     const payload: CrearRemitoManualInput = {
@@ -107,17 +126,38 @@ export default function RemitosManualesPage() {
         ...(clienteNuevo.condicionIva.trim() ? { condicionIva: clienteNuevo.condicionIva.trim() } : {}),
         ...(clienteNuevo.condicionVenta.trim() ? { condicionVenta: clienteNuevo.condicionVenta.trim() } : {}),
       }} : { clienteId }),
-      items,
+      items: items.map((item) => ({ productoId: item.productoId, cantidad: Number(item.cantidad) })),
       ...(transportistaId ? { transportistaId } : {}),
-      ...(ocasional ? { transporteOcasional } : {}),
+      ...(ocasional ? { transporteOcasional } : !transportistaId ? { transporteOcasional: { nombre: 'ENTREGA DIRECTA AL CLIENTE', direccion: domicilioDirecto } } : {}),
     }
+    const fingerprint = JSON.stringify(payload)
+    if (idempotencyRef.current?.fingerprint !== fingerprint) {
+      if (idempotencyRef.current?.uncertain) {
+        setEmisionError('No se pudo confirmar el resultado anterior. Revisá los remitos recientes antes de cambiar los datos; si no se emitió, recargá la página para comenzar de nuevo.')
+        return
+      }
+      idempotencyRef.current = { fingerprint, key: crypto.randomUUID(), uncertain: false }
+    }
+    emisionEnCurso.current = true
+    setEmitiendo(true)
     try {
-      const result = await create.mutateAsync({ ...payload, idempotencyKey: crypto.randomUUID() })
+      const result = await create.mutateAsync({ ...payload, idempotencyKey: idempotencyRef.current.key })
+      idempotencyRef.current = null
       toast.success(`Remito ${result.remito.numero} emitido. Quedó pendiente a descuento.`)
-      await descargarRemitoPdf(result.pedido.id)
+      try {
+        await descargarRemitoPdf(result.pedido.id)
+      } catch {
+        toast.error('El remito se emitió, pero no se pudo abrir el PDF. Podés descargarlo desde el pedido.')
+      }
       navigate(`/ale-bet/pedidos/${result.pedido.id}`)
     } catch (error) {
-      toast.error(readError(error))
+      if (idempotencyRef.current) idempotencyRef.current.uncertain ||= !(error instanceof ApiError && error.status >= 400 && error.status < 500)
+      const message = idempotencyRef.current?.uncertain ? 'No se pudo confirmar si el remito se emitió. Reintentá sin cambiar los datos o revisá los remitos recientes.' : readError(error)
+      setEmisionError(message)
+      toast.error(message)
+    } finally {
+      emisionEnCurso.current = false
+      setEmitiendo(false)
     }
   }
 
@@ -148,7 +188,7 @@ export default function RemitosManualesPage() {
       <section className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
         <div className="space-y-6">
           <div className="rounded-xl border border-outline-variant bg-surface-container p-5">
-            <div className="mb-4 flex items-center justify-between gap-3"><h2 className="font-display text-lg font-semibold">Cliente</h2><Button variant="outline" size="sm" onClick={() => { setCrearCliente((value) => !value); setClienteId('') }}>{crearCliente ? 'Usar existente' : 'Crear cliente'}</Button></div>
+            <div className="mb-4 flex items-center justify-between gap-3"><h2 className="font-display text-lg font-semibold">Cliente</h2><Button variant="outline" size="sm" onClick={() => { setCrearCliente((value) => !value); setClienteId(''); setTransportistaId(''); setDireccionEntrega(''); setOcasional(false); setTransporteOcasional({ nombre: '', direccion: '' }); setEmisionError(null) }}>{crearCliente ? 'Usar existente' : 'Crear cliente'}</Button></div>
             {crearCliente ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Input label="Nombre / razón social *" value={clienteNuevo.nombre} onChange={(value) => setClienteNuevo((state) => ({ ...state, nombre: value }))} />
@@ -160,20 +200,15 @@ export default function RemitosManualesPage() {
                 <Input label="Condición de venta" value={clienteNuevo.condicionVenta} onChange={(value) => setClienteNuevo((state) => ({ ...state, condicionVenta: value }))} />
               </div>
             ) : (
-              <label className="block font-body text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Cliente
-                <select value={clienteId} onChange={(event) => { const nextClient = clientes.find((cliente) => cliente.id === event.target.value); setClienteId(event.target.value); setTransportistaId(nextClient?.transportistaPredeterminadoId ?? '') }} className="mt-1.5 h-11 w-full rounded-lg border border-outline-variant bg-surface px-3 font-body text-sm text-on-surface">
-                  <option value="">Seleccioná un cliente</option>
-                  {clientes.map((cliente) => <option key={cliente.id} value={cliente.id}>{cliente.nombre}</option>)}
-                </select>
-              </label>
+              <SearchSelector label="Buscar cliente" placeholder="Buscá un cliente..." options={clientes} selectedName={clienteSeleccionado?.nombre ?? ''} onClear={() => { setClienteId(''); setTransportistaId(''); setDireccionEntrega(''); setEmisionError(null) }} onSelect={(id) => { const cliente = clientes.find((item) => item.id === id); setClienteId(id); setTransportistaId(cliente?.transportistaPredeterminadoId ?? ''); setDireccionEntrega(''); setOcasional(false); setTransporteOcasional({ nombre: '', direccion: '' }); setEmisionError(null) }} />
             )}
           </div>
 
           <div className="rounded-xl border border-outline-variant bg-surface-container p-5">
             <h2 className="mb-4 font-display text-lg font-semibold">Productos</h2>
-            <div className="flex gap-2"><select value={productoParaAgregar} onChange={(event) => setProductoParaAgregar(event.target.value)} className="h-11 min-w-0 flex-1 rounded-lg border border-outline-variant bg-surface px-3 font-body text-sm text-on-surface"><option value="">Elegí un producto del catálogo</option>{productos.filter((producto) => producto.activo).map((producto) => <option key={producto.id} value={producto.id}>{producto.nombre}</option>)}</select><Button onClick={agregarProducto} disabled={!productoParaAgregar}><Plus size={16} /> Agregar</Button></div>
+            <SearchSelector label="Buscar producto" placeholder="Buscá un producto..." options={productos.filter((producto) => producto.activo && !items.some((item) => item.productoId === producto.id))} onSelect={agregarProducto} />
             <div className="mt-4 divide-y divide-outline-variant/70 rounded-lg border border-outline-variant">
-              {itemsConProducto.length === 0 ? <p className="p-4 font-body text-sm text-on-surface-variant">Todavía no agregaste productos.</p> : itemsConProducto.map(({ productoId, cantidad, producto }) => producto && <div key={productoId} className="flex items-center gap-3 p-3"><p className="min-w-0 flex-1 truncate font-body text-sm font-semibold">{producto.nombre}</p><label className="font-body text-xs text-on-surface-variant">Unidades<input aria-label={`Cantidad ${producto.nombre}`} type="number" min="1" step="1" value={cantidad} onChange={(event) => actualizarCantidad(productoId, event.target.value)} className="ml-2 h-9 w-20 rounded-md border border-outline-variant bg-surface px-2 text-right font-body text-sm text-on-surface" /></label><button type="button" aria-label={`Quitar ${producto.nombre}`} onClick={() => setItems((current) => current.filter((item) => item.productoId !== productoId))} className="rounded p-2 text-error hover:bg-error/10"><Trash2 size={16} /></button></div>)}
+              {itemsConProducto.length === 0 ? <p className="p-4 font-body text-sm text-on-surface-variant">Todavía no agregaste productos.</p> : itemsConProducto.map(({ productoId, cantidad, producto }) => producto && <div key={productoId} className="flex items-center gap-3 p-3"><p className="min-w-0 flex-1 truncate font-body text-sm font-semibold">{producto.nombre}</p><label className="font-body text-xs text-on-surface-variant">Unidades<input aria-label={`Cantidad ${producto.nombre}`} type="text" inputMode="numeric" pattern="[0-9]*" value={cantidad} onFocus={(event) => event.currentTarget.select()} onChange={(event) => actualizarCantidad(productoId, event.target.value)} className="ml-2 h-9 w-20 rounded-md border border-outline-variant bg-surface px-2 text-right font-body text-sm text-on-surface" /></label><button type="button" aria-label={`Quitar ${producto.nombre}`} onClick={() => setItems((current) => current.filter((item) => item.productoId !== productoId))} className="rounded p-2 text-error hover:bg-error/10"><Trash2 size={16} /></button></div>)}
             </div>
           </div>
         </div>
@@ -187,10 +222,13 @@ export default function RemitosManualesPage() {
             </label>
             <label className="mt-4 flex items-center gap-2 font-body text-sm text-on-surface"><input type="checkbox" checked={ocasional} onChange={(event) => { setOcasional(event.target.checked); setTransportistaId('') }} /> Transporte ocasional</label>
             {ocasional && <div className="mt-4 space-y-3"><Input label="Nombre / razón social *" value={transporteOcasional.nombre} onChange={(value) => setTransporteOcasional((state) => ({ ...state, nombre: value }))} /><Input label="Dirección / referencia *" value={transporteOcasional.direccion} onChange={(value) => setTransporteOcasional((state) => ({ ...state, direccion: value }))} /></div>}
-            {!ocasional && !transportistaId && ((crearCliente ? clienteNuevo.direccion : clienteSeleccionado?.direccion) ? <p className="mt-3 rounded-md bg-primary/10 p-3 font-body text-xs text-on-surface">Entrega directa: {crearCliente ? clienteNuevo.direccion : clienteSeleccionado?.direccion}</p> : <p className="mt-3 rounded-md bg-error/10 p-3 font-body text-xs text-error">Para entrega directa, el cliente debe tener domicilio.</p>)}
+            {!ocasional && !transportistaId && ((crearCliente ? clienteNuevo.direccion.trim() : clienteSeleccionado?.direccion?.trim())
+              ? <p className="mt-3 rounded-md bg-primary/10 p-3 font-body text-xs text-on-surface">Entrega directa: {crearCliente ? clienteNuevo.direccion : clienteSeleccionado?.direccion}</p>
+              : <div className="mt-3"><Input label="Dirección para esta entrega *" value={direccionEntrega} onChange={(value) => { setDireccionEntrega(value); setEmisionError(null) }} /><p className="mt-1 text-xs text-on-surface-variant">Esta dirección se usará en el remito; no modifica la ficha del cliente.</p></div>)}
           </div>
           <div className="rounded-xl border border-warning/40 bg-warning/10 p-4"><p className="font-body text-sm font-semibold text-on-surface">Pendiente a descuento</p><p className="mt-1 font-body text-xs text-on-surface-variant">La emisión no valida ni descuenta stock. La aprobación posterior lo hará contra los lotes disponibles en ese momento.</p></div>
-          <Button className="w-full" size="lg" loading={create.isPending} disabled={cargandoConfiguracion || configuracion?.proximoCorrelativo === null} onClick={() => void emitir()}>
+          {emisionError && <p role="alert" className="rounded-lg border border-error/30 bg-error/10 p-3 text-sm text-error">{emisionError}</p>}
+          <Button className="w-full" size="lg" loading={emitiendo} disabled={cargandoConfiguracion || configuracion?.proximoCorrelativo === null} onClick={() => void emitir()}>
             {configuracion?.proximoCorrelativo === null ? 'Configurá la numeración para emitir' : 'Emitir e imprimir remito'}
           </Button>
         </aside>
@@ -206,4 +244,49 @@ export default function RemitosManualesPage() {
 
 function Input({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return <label className="block font-body text-xs font-semibold uppercase tracking-wide text-on-surface-variant">{label}<input value={value} onChange={(event) => onChange(event.target.value)} className="mt-1.5 h-11 w-full rounded-lg border border-outline-variant bg-surface px-3 font-body text-sm text-on-surface" /></label>
+}
+
+
+type SearchOption = { id: string; nombre: string }
+
+function SearchSelector({ label, placeholder, options, selectedName = '', onSelect, onClear }: {
+  label: string
+  placeholder: string
+  options: SearchOption[]
+  selectedName?: string
+  onSelect: (id: string) => void
+  onClear?: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const matches = useMemo(() => findApproximateMatches(options, query, (option) => option.nombre, 20).matches, [options, query])
+
+  function select(option: SearchOption) {
+    onSelect(option.id)
+    setQuery('')
+    setOpen(false)
+    setActiveIndex(-1)
+  }
+
+  return <div className="relative">
+    <label className="block font-body text-xs font-semibold uppercase tracking-wide text-on-surface-variant">{label}
+      <span className="relative mt-1.5 block"><Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+        <input role="combobox" aria-expanded={open} aria-controls={`${label.replace(/\s+/g, '-').toLowerCase()}-opciones`} aria-autocomplete="list" aria-activedescendant={open && matches[activeIndex] ? `${label.replace(/\s+/g, '-').toLowerCase()}-${activeIndex}` : undefined}
+          type="search" value={open ? query : selectedName || query} placeholder={placeholder} onFocus={() => { setOpen(true); setQuery(''); setActiveIndex(-1) }}
+          onChange={(event) => { setQuery(event.target.value); setOpen(true); setActiveIndex(-1); onClear?.() }}
+          onBlur={() => setOpen(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActiveIndex((index) => Math.min(index + 1, Math.max(matches.length - 1, 0))) }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex((index) => Math.max(index - 1, 0)) }
+            else if (event.key === 'Enter' && open && matches.length > 0) { event.preventDefault(); select(matches[Math.max(activeIndex, 0)]) }
+            else if (event.key === 'Escape') setOpen(false)
+          }}
+          className="h-11 w-full rounded-lg border border-outline-variant bg-surface pl-9 pr-3 font-body text-sm normal-case text-on-surface focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary" />
+      </span>
+    </label>
+    {open && <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-outline-variant bg-surface-container-high shadow-float" role="listbox" id={`${label.replace(/\s+/g, '-').toLowerCase()}-opciones`}>
+      {matches.length === 0 ? <p className="p-3 text-sm text-on-surface-variant">No se encontraron resultados.</p> : matches.map((option, index) => <div role="option" aria-selected={index === activeIndex} id={`${label.replace(/\s+/g, '-').toLowerCase()}-${index}`} key={option.id} onMouseDown={(event) => event.preventDefault()} onClick={() => select(option)} className={`cursor-pointer px-3 py-2.5 text-sm text-on-surface ${index === activeIndex ? 'bg-primary/15' : 'hover:bg-surface-bright'}`}>{option.nombre}</div>)}
+    </div>}
+  </div>
 }

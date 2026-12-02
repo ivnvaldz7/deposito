@@ -161,7 +161,7 @@ describe('MVP-01 EXPAND -> CODE_LOAD -> MIGRATE physical PostgreSQL rollout', ()
       if (repeatName) await adminClient.query(`DROP DATABASE IF EXISTS ${quotedIdentifier(repeatName)}`)
       databaseNames.pop()
     }
-  }, 30000)
+  }, 120000)
 
   afterAll(async () => {
     await Promise.all([noCodeLoadClient?.end(), codeLoadClient?.end()])

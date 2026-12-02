@@ -35,8 +35,9 @@ describe('Depósito permission contract', () => {
       ['actas.ts', "requirePermission('deposito', 'actas.read')", "requirePermission('deposito', 'actas.create')", "requirePermission('deposito', 'actas.items.add')", "requirePermission('deposito', 'actas.items.quality_approve')", "requirePermission('deposito', 'actas.items.distribute')"],
       ['frascos.ts', "requirePermission('deposito', 'frascos.read')", "requirePermission('deposito', 'frascos.manage')"],
       ['pendientes.ts', "requirePermission('deposito', 'pendientes.read')", "requirePermission('deposito', 'pendientes.manage')"],
+      ['proveedor-estuches.ts', "requirePermission('deposito', 'pendientes.read')", "requirePermission('deposito', 'pendientes.manage')"],
       ['ingresos.ts', "requirePermission('deposito', 'ingresos.create')"],
-      ['ordenes.ts', "requirePermission('deposito', 'ordenes.read')", "requirePermission('deposito', 'ordenes.create')", "requirePermission('deposito', 'ordenes.approve')", "requirePermission('deposito', 'ordenes.execute')", "requirePermission('deposito', 'ordenes.reject')", "requirePermission('deposito', 'ordenes.complete')"],
+      ['ordenes.ts', "requirePermission('deposito', 'ordenes.read')", "requirePermission('deposito', 'ordenes.create')", "requirePermission('deposito', 'ordenes.approve')", "requirePermission('deposito', 'ordenes.adjust')", "requirePermission('deposito', 'ordenes.execute')", "requirePermission('deposito', 'ordenes.reject')", "requirePermission('deposito', 'ordenes.complete')"],
       ['metricas.ts', "requirePermission('deposito', 'metricas.read')", "requirePermission('deposito', 'metricas.export.pdf')", "requirePermission('deposito', 'metricas.productos.read')"],
       ['movimientos.ts', "requirePermission('deposito', 'movimientos.read')"],
       ['lotes.ts', "requirePermission('deposito', 'lotes.read.next')"],
@@ -85,8 +86,8 @@ describe('Depósito permission contract', () => {
 
   it('lets the ticket-authenticated Depósito SSE endpoint reach its own guard before the global JWT middleware', () => {
     const serverIndex = readFileSync(join(__dirname, '..', '..', 'index.ts'), 'utf8')
-    const eventsMount = "app.use('/api/deposito/events', depositoEventsRoutes)"
-    const protectedDepositoMount = "app.use('/api/deposito', verifyToken, createDepositoRoutes())"
+    const eventsMount = "app.use('/api/deposito/events', wrapRouterAsyncErrors(depositoEventsRoutes))"
+    const protectedDepositoMount = "app.use('/api/deposito', verifyToken, wrapRouterAsyncErrors(createDepositoRoutes()))"
 
     expect(serverIndex.indexOf(eventsMount)).toBeGreaterThanOrEqual(0)
     expect(serverIndex.indexOf(eventsMount)).toBeLessThan(serverIndex.indexOf(protectedDepositoMount))

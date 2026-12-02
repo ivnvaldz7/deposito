@@ -61,11 +61,13 @@ export {
   useActualizarCantidadOrden,
   useQuitarOrden,
   useOrdenLotesDisponibles,
+  useCoberturasOrdenes,
   useAprobarOrden,
+  useRegularizarOrden,
   useRechazarOrden,
   ordenesKeys,
 } from './use-ordenes'
-export type { OrdenProduccion, LoteDisponibleOrden } from './use-ordenes'
+export type { OrdenProduccion, LoteDisponibleOrden, CoberturaOrden, CoberturaOrdenInput } from './use-ordenes'
 
 export {
   usePendientes,

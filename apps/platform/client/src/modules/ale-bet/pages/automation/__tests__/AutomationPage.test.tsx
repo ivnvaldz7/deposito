@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
@@ -26,7 +26,10 @@ vi.mock('../../../queries/use-automation', () => ({
 vi.mock('../../../queries', () => ({
   useClientes: () => ({ data: [] }),
   useCreateCliente: () => ({ mutateAsync: createClienteMock, isPending: false }),
-  useProductos: () => ({ data: [{ id: 'p1', nombre: 'Prod 1', sku: 'P1', unidadesPorCaja: 10 }] }),
+  useProductos: () => ({ data: [
+    { id: 'p1', nombre: 'Prod 1', sku: 'P1', unidadesPorCaja: 10 },
+    ...['50 ML', '50 ML AVES', '50 ML MASCOTA', '1 L', '2 L', '5 L', '10 L'].map((size, index) => ({ id: `amino-${index}`, nombre: `AMINOÁCIDOS ${size}`, sku: `AM-${index}`, unidadesPorCaja: 1 })),
+  ] }),
   useProductosSearch: () => ({ data: [] }),
 }))
 
@@ -58,6 +61,31 @@ describe('AutomationPage', () => {
     ;(useDraft as any).mockReturnValue({ data: null, refetch: vi.fn() })
     createClienteMock.mockResolvedValue({ id: 'cliente-nuevo', nombre: 'Veterinaria Campo' })
     updateDraftMock.mockResolvedValue({})
+  })
+
+  it('muestra todos los productos coincidentes y prioriza la búsqueda exacta', async () => {
+    localStorage.setItem(AUTOMATION_WORK_STORAGE_KEY, JSON.stringify({ version: 1, originalText: '4 amino x 5 lts', draftId: 'draft-1' }))
+    vi.mocked(useDraft).mockReturnValue({
+      data: {
+        draft: { id: 'draft-1', estado: 'DRAFT', version: 1 },
+        effectiveSnapshot: {
+          customerCandidate: null,
+          lines: [{ lineId: 'line-1', originalText: '4 amino x 5 lts', productCandidate: null, warnings: ['PRODUCT_UNRESOLVED'], requiresReview: true, quantity: { totalUnits: 4, mode: 'UNITS' } }],
+          warnings: [], requiresReview: true,
+        },
+        availability: [],
+      },
+      refetch: vi.fn(),
+    } as never)
+    const user = userEvent.setup()
+    renderComponent()
+    const search = screen.getByPlaceholderText('Buscar producto para asignar...')
+    await user.type(search, 'aminoacidos')
+    expect(screen.getByText('AMINOÁCIDOS 10 L')).toBeInTheDocument()
+    await user.type(search, ' 5 L')
+    expect(search.nextElementSibling?.firstElementChild).toHaveTextContent('AMINOÁCIDOS 5 L')
+    await user.click(screen.getByText('AMINOÁCIDOS 5 L'))
+    await waitFor(() => expect(updateDraftMock).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ line: expect.objectContaining({ productId: 'amino-5' }) }) })))
   })
 
   it('restaura el mensaje al desmontar y volver a Automation', async () => {
@@ -425,6 +453,54 @@ describe('AutomationPage', () => {
       expect(screen.getByTestId('confirm-dialog')).toBeInTheDocument()
       expect(screen.getAllByText('Confirmar pedido').length).toBeGreaterThan(0)
       expect(screen.getByText('Al continuar elegirás los lotes. El stock de las unidades seleccionadas se descontará ahora; lo que falte quedará pendiente.')).toBeInTheDocument()
+      const dialog = screen.getByRole('dialog', { name: 'Confirmar pedido' })
+      expect(within(dialog).getByText('Prod 1')).toBeInTheDocument()
+      expect(within(dialog).getByText('1 un')).toBeInTheDocument()
+      expect(within(dialog).getByText('Lote L1 · 1 un')).toBeInTheDocument()
+    })
+
+    it('distingue los lotes sugeridos de las unidades que aún no tienen lote', async () => {
+      vi.mocked(useDraft).mockReturnValue({ data: {
+        draft: { id: 'd1', estado: 'READY', version: 1 },
+        effectiveSnapshot: { customerCandidate: { customerId: 'c1', nombre: 'Cliente Ejemplo' }, warnings: [], requiresReview: false, lines: [
+          { lineId: 'a', productCandidate: { productId: 'p1', nombre: 'Producto A' }, warnings: [], requiresReview: false, lineState: 'VALID', quantity: { totalUnits: 10, mode: 'UNITS' } },
+          { lineId: 'b', productCandidate: { productId: 'p2', nombre: 'Producto B' }, warnings: [], requiresReview: false, lineState: 'VALID', quantity: { totalUnits: 5, mode: 'UNITS' } },
+        ] }, availability: [], lotAvailability: { allocations: [{ itemPedidoId: 'p1', productoId: 'p1', loteId: 'l1', cantidad: 7 }], lotes: [{ itemPedidoId: 'p1', loteId: 'l1', numero: 'AB01', fechaVencimiento: null, vencido: false, ubicacion: 'DEPOSITO', disponible: 7 }], transferencias: [] },
+      }, refetch: vi.fn() } as never)
+      const user = userEvent.setup()
+      renderComponent()
+      await triggerDraftCreation(user)
+      await user.click(await screen.findByRole('button', { name: 'Confirmar pedido' }))
+      const dialog = screen.getByRole('dialog', { name: 'Confirmar pedido' })
+      expect(within(dialog).getByText('Cliente Ejemplo')).toHaveClass('uppercase', 'font-bold')
+      expect(within(dialog).getByText('Lote AB01 · 7 un')).toBeInTheDocument()
+      expect(within(dialog).getByText('3 un pendientes de lote')).toBeInTheDocument()
+      expect(within(dialog).getByText('Lote a seleccionar')).toBeInTheDocument()
+    })
+
+    it('abre la cantidad de etiquetas después de confirmar los lotes', async () => {
+      ;(useConfirmDraft as any).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({
+          pedido: {
+            cliente: {
+              id: 'c1', nombre: 'Cliente 1', direccion: 'Calle 123', localidad: null, provincia: 'Buenos Aires',
+            },
+            items: [{
+              id: 'item-1', productoId: 'p1', cantidad: 1, cantidadEntregada: 1,
+              producto: { id: 'p1', nombre: 'Prod 1', sku: 'P1', unidadesPorCaja: 10 },
+            }],
+          },
+        }),
+      })
+
+      const user = userEvent.setup()
+      renderComponent()
+      await triggerDraftCreation(user)
+      await user.click(await screen.findByRole('button', { name: 'Confirmar pedido' }))
+      await confirmSelectedLot(user)
+
+      expect(await screen.findByRole('dialog', { name: 'Imprimir etiquetas' })).toBeInTheDocument()
+      expect(screen.getByLabelText('Cantidad de etiquetas')).toHaveValue('1')
     })
 
     it('cliente desconocido permite crearlo, seleccionarlo y preservar las líneas', async () => {

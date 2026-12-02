@@ -11,6 +11,11 @@ describe('automationDocumentTrayWhere', () => {
           estado: { in: ['APROBADO', 'PENDIENTE_PRODUCCION', 'PENDIENTE_PARCIAL', 'PREPARADO'] },
         },
         {
+          descuentoPorRemito: true,
+          estado: 'DESPACHADO',
+          remitos: { none: {} },
+        },
+        {
           descuentoPorRemito: false,
           estado: { not: 'CANCELADO' },
           remitos: { none: { estado: 'VIGENTE' } },

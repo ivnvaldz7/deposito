@@ -75,12 +75,20 @@ export async function transferConfiguredPresentation(
     select: { id: true, numero: true, fechaProduccion: true, fechaVencimiento: true, derivedFromLoteId: true },
   })
   if (targetLot) {
+    if (targetLot.numero !== sourceLot.numero) {
+      throw new InventoryConflictError('El lote derivado existente no coincide con la trazabilidad del lote origen')
+    }
     if (
-      targetLot.numero !== sourceLot.numero ||
       !sameInstant(targetLot.fechaProduccion, sourceLot.fechaProduccion) ||
       !sameInstant(targetLot.fechaVencimiento, sourceLot.fechaVencimiento)
     ) {
-      throw new InventoryConflictError('El lote derivado existente no coincide con la trazabilidad del lote origen')
+      // The source lot may have received corrected dates after the first transfer.
+      // Its explicit lineage is authoritative, so keep the existing destination lot in sync.
+      targetLot = await tx.lote.update({
+        where: { id: targetLot.id },
+        data: { fechaProduccion: sourceLot.fechaProduccion, fechaVencimiento: sourceLot.fechaVencimiento },
+        select: { id: true, numero: true, fechaProduccion: true, fechaVencimiento: true, derivedFromLoteId: true },
+      })
     }
   } else {
     const matchingLots = (await tx.lote.findMany({
@@ -117,6 +125,13 @@ export async function transferConfiguredPresentation(
     }
   }
 
+  // Archival locks the same lot row before checking its total balance. Keep a
+  // reused destination lot locked through the credit and lifecycle update.
+  await tx.$queryRaw(Prisma.sql`
+    SELECT id FROM "ale_bet"."Lote"
+    WHERE id = ${targetLot.id} AND "productoId" = ${rule.targetProductId}
+    FOR UPDATE
+  `)
   await lockBalance(tx, input.productoId, sourceLot.id, origin.id)
   await lockBalance(tx, rule.targetProductId, targetLot.id, destination.id)
   const source = await tx.saldoStock.findUnique({

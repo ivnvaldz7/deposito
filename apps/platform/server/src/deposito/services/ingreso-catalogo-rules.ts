@@ -14,6 +14,10 @@ export interface IngresoCatalogoInput {
   requiereLote?: boolean
 }
 
+export function materialEmpaqueRequiereLote(nombre: string): boolean {
+  return /^(TAPA|PROSPECTO)\b/i.test(nombre.trim())
+}
+
 export function validateIngresoCatalogo(input: IngresoCatalogoInput): void {
   if (input.estado !== 'ACTIVO') throw new Error('El producto debe estar activo para registrar ingresos')
   const usaMercado = input.categoria === 'etiqueta' || input.categoria === 'estuche'

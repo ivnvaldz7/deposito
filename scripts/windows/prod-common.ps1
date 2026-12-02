@@ -230,6 +230,22 @@ function Wait-AleBetProcessExit {
     return -not (& $ExistsProbe $ProcessId)
 }
 
+function Wait-AleBetSupervisedProcessExit {
+    param(
+        [Parameter(Mandatory = $true)][int]$ProcessId,
+        [scriptblock]$WaitAction = {
+            param($id)
+            $process = Get-Process -Id $id -ErrorAction Stop
+            $process.WaitForExit()
+            return $process
+        }
+    )
+
+    $exitedProcess = & $WaitAction $ProcessId
+    $exitCode = if ($null -ne $exitedProcess -and $null -ne $exitedProcess.ExitCode) { [int]$exitedProcess.ExitCode } else { 'desconocido' }
+    throw "El servidor Node terminó inesperadamente (PID $ProcessId, código $exitCode)."
+}
+
 function Stop-AleBetOwnedNodeProcess {
     param(
         [Parameter(Mandatory = $true)][int]$ProcessId,
@@ -387,10 +403,19 @@ function Assert-AleBetServerTaskConfiguration {
     $expectedConfig = [System.IO.Path]::GetFullPath($ConfigPath)
     $scriptArgumentPattern = '(?i)(?:^|\s)"?' + [regex]::Escape($expectedScript) + '"?(?=\s|$)'
     $configArgumentPattern = '(?i)-ConfigPath\s+"?' + [regex]::Escape($expectedConfig) + '"?(?=\s|$)'
-    if ($arguments -notmatch $scriptArgumentPattern -or $arguments -notmatch $configArgumentPattern) {
-        throw 'La tarea programada no apunta exactamente al start-prod.ps1 y production.env validados.'
+    if ($arguments -notmatch $scriptArgumentPattern -or $arguments -notmatch $configArgumentPattern -or $arguments -notmatch '(?i)(?:^|\s)-Supervise(?=\s|$)') {
+        throw 'La tarea programada no apunta exactamente al start-prod.ps1, production.env y modo supervisor validados.'
     }
     if ([string]$Task.Settings.MultipleInstances -ne 'IgnoreNew') {
         throw 'La política de instancias de la tarea debe ser IgnoreNew.'
+    }
+    if (-not [bool]$Task.Settings.StartWhenAvailable) {
+        throw 'La tarea productiva debe iniciar cuando vuelva a estar disponible.'
+    }
+    if ([int]$Task.Settings.RestartCount -ne 6 -or [string]$Task.Settings.RestartInterval -ne 'PT1M') {
+        throw 'La tarea productiva debe reintentar seis veces con intervalo de un minuto.'
+    }
+    if ([string]$Task.Settings.ExecutionTimeLimit -notin @('PT0S', '00:00:00')) {
+        throw 'La tarea supervisora no debe tener límite de tiempo de ejecución.'
     }
 }

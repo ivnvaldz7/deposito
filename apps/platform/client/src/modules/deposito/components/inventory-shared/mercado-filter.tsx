@@ -19,7 +19,7 @@ export function MercadoFilter({
       <button
         type="button"
         onClick={() => onChangeMercado('todos')}
-        className={`px-4 py-2 rounded-lg font-body text-sm font-medium transition-all duration-200 border ${
+        className={`min-h-11 px-4 py-2 rounded-lg font-body text-sm font-medium transition-all duration-200 border ${
           mercadoActivo === 'todos'
             ? 'bg-primary text-on-primary border-primary'
             : 'bg-surface-container text-on-surface border-outline-variant hover:bg-surface-bright'
@@ -48,7 +48,7 @@ export function MercadoFilter({
                     color: '#e2e8f0', // Neutral light text for dark background
                   }
             }
-            className={`px-4 py-2 rounded-lg font-body text-sm font-medium transition-colors duration-200 border ${
+            className={`min-h-11 px-4 py-2 rounded-lg font-body text-sm font-medium transition-colors duration-200 border ${
               isActive
                 ? ''
                 : 'bg-surface-container hover:bg-surface-container-high'

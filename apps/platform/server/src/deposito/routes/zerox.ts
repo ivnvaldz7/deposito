@@ -6,6 +6,15 @@ import { prisma } from '../lib/prisma'
 import { authenticate } from '../middleware/auth'
 import { requirePermission } from '../../middlewares/require-permission'
 import { categoriaZerox, type ZeroxCategoria } from '../services/zerox-catalogo'
+import { syncDepositoStockSheetsAfterCommit } from '../services/stock-sheets-projection'
+import {
+  cancelarReposicionZerox,
+  crearReposicionZerox,
+  listarReposicionesZerox,
+  registrarDespachoZerox,
+  registrarRecepcionZerox,
+  ReposicionZeroxError,
+} from '../services/zerox-reposicion-service'
 
 const router = Router()
 
@@ -34,7 +43,30 @@ const filtroSchema = z.object({
 }).refine((value) => !value.desde || !value.hasta || value.desde <= value.hasta, 'Período inválido')
   .refine((value) => !value.cantidadMin || !value.cantidadMax || value.cantidadMin <= value.cantidadMax, 'Rango de cantidades inválido')
 
+const reposicionSchema = z.object({
+  claveOperacion: z.string().uuid(),
+  referencia: z.string().trim().max(100).optional(),
+  fechaPedido: fecha,
+  observacion: z.string().trim().max(500).optional(),
+  items: z.array(z.object({ productoId: z.string().uuid(), cantidad: z.number().int().positive().max(2147483647) })).min(1).max(100),
+}).refine((value) => new Set(value.items.map((item) => item.productoId)).size === value.items.length, 'No repitas un producto en el pedido')
+const eventoReposicionSchema = z.object({
+  claveOperacion: z.string().uuid(), itemId: z.string().uuid(), cantidad: z.number().int().positive().max(2147483647),
+  fecha, observacion: z.string().trim().max(500).optional(),
+})
+const recepcionReposicionSchema = eventoReposicionSchema.extend({ lote: z.string().trim().max(120).optional() })
+const cancelacionReposicionSchema = z.object({ claveOperacion: z.string().uuid(), motivo: z.string().trim().min(1).max(500) })
+const reposicionListadoSchema = z.object({
+  estado: z.enum(['pendientes', 'completadas', 'canceladas', 'todas']).default('pendientes'),
+  pagina: z.coerce.number().int().min(1).max(1000000).default(1),
+})
+
 type Filtros = z.infer<typeof filtroSchema>
+
+function responderErrorReposicion(res: Response, error: unknown): void {
+  if (error instanceof ReposicionZeroxError) { res.status(error.status).json({ message: error.message }); return }
+  res.status(500).json({ message: 'No se pudo procesar la reposición de ZEROX' })
+}
 
 function whereMovimientos(filtros: Filtros): Prisma.ZeroxMovimientoWhereInput {
   return {
@@ -204,6 +236,7 @@ router.post('/movimientos', authenticate, requirePermission('deposito', 'pendien
       })
     })
     res.status(201).json(movimiento)
+    void syncDepositoStockSheetsAfterCommit()
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
       const replay = await prisma.zeroxMovimiento.findUnique({ where: { claveOperacion }, include: { usuario: { select: { name: true } } } })
@@ -216,6 +249,54 @@ router.post('/movimientos', authenticate, requirePermission('deposito', 'pendien
     if (error instanceof Error && error.message === 'PRODUCTO_NO_ELEGIBLE') { res.status(400).json({ message: 'Producto no habilitado para ZEROX' }); return }
     res.status(500).json({ message: 'No se pudo registrar el movimiento' })
   }
+})
+
+router.get('/reposiciones', authenticate, requirePermission('deposito', 'pendientes.read'), async (req: Request, res: Response): Promise<void> => {
+  const parsed = reposicionListadoSchema.safeParse(req.query)
+  if (!parsed.success) { res.status(400).json({ message: 'Filtros inválidos', errors: parsed.error.flatten() }); return }
+  try { res.json(await listarReposicionesZerox(parsed.data.estado, parsed.data.pagina)) }
+  catch (error) { responderErrorReposicion(res, error) }
+})
+
+router.post('/reposiciones', authenticate, requirePermission('deposito', 'pendientes.manage'), async (req: Request, res: Response): Promise<void> => {
+  const parsed = reposicionSchema.safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ message: 'Pedido inválido', errors: parsed.error.flatten() }); return }
+  try {
+    const result = await crearReposicionZerox(parsed.data, req.depositoUser!.id)
+    res.status(result.replay ? 200 : 201).json(result.pedido)
+  } catch (error) { responderErrorReposicion(res, error) }
+})
+
+router.post('/reposiciones/:id/despachos', authenticate, requirePermission('deposito', 'pendientes.manage'), async (req: Request, res: Response): Promise<void> => {
+  const id = z.string().uuid().safeParse(req.params['id'])
+  const parsed = eventoReposicionSchema.safeParse(req.body)
+  if (!id.success || !parsed.success) { res.status(400).json({ message: 'Despacho inválido' }); return }
+  try {
+    const result = await registrarDespachoZerox(id.data, parsed.data, req.depositoUser!.id)
+    res.status(result.replay ? 200 : 201).json(result.pedido)
+    if (!result.replay) void syncDepositoStockSheetsAfterCommit()
+  } catch (error) { responderErrorReposicion(res, error) }
+})
+
+router.post('/reposiciones/:id/recepciones', authenticate, requirePermission('deposito', 'pendientes.manage'), async (req: Request, res: Response): Promise<void> => {
+  const id = z.string().uuid().safeParse(req.params['id'])
+  const parsed = recepcionReposicionSchema.safeParse(req.body)
+  if (!id.success || !parsed.success) { res.status(400).json({ message: 'Recepción inválida' }); return }
+  try {
+    const result = await registrarRecepcionZerox(id.data, parsed.data, req.depositoUser!.id)
+    res.status(result.replay ? 200 : 201).json(result.pedido)
+    if (!result.replay) void syncDepositoStockSheetsAfterCommit()
+  } catch (error) { responderErrorReposicion(res, error) }
+})
+
+router.post('/reposiciones/:id/cancelar', authenticate, requirePermission('deposito', 'pendientes.manage'), async (req: Request, res: Response): Promise<void> => {
+  const id = z.string().uuid().safeParse(req.params['id'])
+  const parsed = cancelacionReposicionSchema.safeParse(req.body)
+  if (!id.success || !parsed.success) { res.status(400).json({ message: 'Cancelación inválida' }); return }
+  try {
+    const result = await cancelarReposicionZerox(id.data, parsed.data.claveOperacion, parsed.data.motivo, req.depositoUser!.id)
+    res.status(result.replay ? 200 : 201).json(result.pedido)
+  } catch (error) { responderErrorReposicion(res, error) }
 })
 
 export default router

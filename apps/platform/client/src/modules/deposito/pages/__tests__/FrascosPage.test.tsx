@@ -15,6 +15,7 @@ describe('FrascosPage', () => {
     render(<MemoryRouter><FrascosPage /></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: 'Frascos' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /carga inicial|apertura/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /agregar frasco/i })).not.toBeInTheDocument()
   })
   it('keeps the linked name and total when only the box size changes', async () => {
     const frasco = { id: 'f1', productoId: 'p1', articulo: 'FRASCO 100 ML', unidadesPorCaja: 100, cantidadCajas: 10, unidadesSueltas: 0, total: 1000, updatedAt: '' }

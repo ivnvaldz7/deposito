@@ -11,7 +11,7 @@ import { consumeActiveReservations, releaseActiveReservations, reserveFefo, rese
 import { getOrderAvailability, InventoryConflictError, transferInternal } from './inventory-service'
 import { sseManager } from './sse-manager'
 import { syncStockProjectionAfterCommit } from './stock-projection/direct-sync'
-import { automationDocumentTrayWhere } from './automation-document-tray'
+import { automationDocumentTrayWhere, visibleEnOperacion } from './automation-document-tray'
 
 const router = Router()
 const itemSchema = z.object({ productoId: z.string().min(1), cantidad: z.number().int().positive() })
@@ -19,6 +19,11 @@ const createSchema = z.object({ clienteId: z.string().min(1), items: z.array(ite
 const editSchema = createSchema.extend({ expectedVersion: z.number().int().positive() })
 const versionSchema = z.object({ expectedVersion: z.number().int().positive() })
 const expansionSchema = versionSchema.extend({ items: z.array(itemSchema).min(1) })
+const adjustmentItemSchema = z.object({ productoId: z.string().min(1), cantidad: z.number().int().nonnegative() })
+const adjustmentSchema = versionSchema.extend({
+  items: z.array(adjustmentItemSchema).min(1),
+  motivo: z.string().trim().min(3).max(500).optional(),
+})
 const approvalSchema = versionSchema.extend({
   fingerprint: z.string().length(64),
   transferencias: z.array(z.object({
@@ -85,7 +90,7 @@ async function lockOrder(tx: Prisma.TransactionClient, pedidoId: string) {
   await tx.$queryRaw(Prisma.sql`SELECT id FROM "ale_bet"."Pedido" WHERE id = ${pedidoId} FOR UPDATE`)
   const pedido = await tx.pedido.findUnique({
     where: { id: pedidoId },
-    include: { cliente: true, items: { include: { producto: true } } },
+    include: { cliente: true, items: { include: { producto: true }, orderBy: { createdAt: 'asc' } }, remitos: { select: { estado: true } } },
   })
   if (!pedido) throw new NotFoundError('Pedido no encontrado')
   return pedido
@@ -101,6 +106,49 @@ function consolidateItems(items: Array<{ productoId: string; cantidad: number }>
   return [...quantities.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([productoId, cantidad]) => ({ productoId, cantidad }))
+}
+
+function consolidateAdjustmentTargets(items: Array<{ productoId: string; cantidad: number }>): Array<{ productoId: string; cantidad: number }> {
+  const quantities = new Map<string, number>()
+  for (const item of items) quantities.set(item.productoId, (quantities.get(item.productoId) ?? 0) + item.cantidad)
+  return [...quantities.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([productoId, cantidad]) => ({ productoId, cantidad }))
+}
+
+type ConfirmedItemReduction = { itemId: string; productoId: string; cantidad: number }
+
+function planConfirmedOrderItemReduction(
+  pedido: Awaited<ReturnType<typeof lockOrder>>,
+  reductions: Array<{ productoId: string; cantidad: number }>,
+): ConfirmedItemReduction[] {
+  const planned: ConfirmedItemReduction[] = []
+  for (const reduction of reductions) {
+    let remaining = reduction.cantidad
+    const productItems = pedido.items.filter((item) => item.productoId === reduction.productoId)
+    for (const item of productItems) {
+      if (remaining === 0) break
+      const reducible = Math.max(0, item.cantidad - item.cantidadEntregada)
+      const cantidad = Math.min(remaining, reducible)
+      if (cantidad > 0) planned.push({ itemId: item.id, productoId: item.productoId, cantidad })
+      remaining -= cantidad
+    }
+    if (remaining > 0) throw new ConflictError('La cantidad a reducir no coincide con el pedido confirmado')
+  }
+  return planned
+}
+
+async function applyConfirmedOrderItemReduction(
+  tx: Prisma.TransactionClient,
+  pedido: Awaited<ReturnType<typeof lockOrder>>,
+  reductions: ConfirmedItemReduction[],
+): Promise<void> {
+  for (const reduction of reductions) {
+    const item = pedido.items.find((entry) => entry.id === reduction.itemId)
+    if (!item) throw new ConflictError('El item a ajustar ya no existe')
+    if (item.cantidad - reduction.cantidad === 0) await tx.itemPedido.delete({ where: { id: item.id } })
+    else await tx.itemPedido.update({ where: { id: item.id }, data: { cantidad: { decrement: reduction.cantidad } } })
+  }
 }
 
 async function invalidateRemitos(tx: Prisma.TransactionClient, pedidoId: string, actorId: string, motivo: string): Promise<void> {
@@ -197,12 +245,56 @@ router.get('/', requirePermission('ale-bet', 'pedidos.read'), async (req, res) =
     // remito: Facturación may document the next available product later.
     Object.assign(where, automationDocumentTrayWhere())
   } else {
+    if (requestedState !== 'CANCELADO') Object.assign(where, visibleEnOperacion)
     if (requestedState && ['BORRADOR', 'APROBADO', 'EN_ARMADO', 'PREPARADO', 'DESPACHADO', 'CANCELADO'].includes(requestedState)) where.estado = requestedState as OrderState
     if (role === 'vendedor') where.vendedorId = user.sub
     if (role === 'armador') where.origen = 'MANUAL'
   }
   const pedidos = await prisma.pedido.findMany({ where, include: { cliente: true, items: { include: { producto: true } }, remitos: { where: { estado: 'VIGENTE' } } }, orderBy: { createdAt: 'desc' } })
   res.json(pedidos)
+})
+
+router.get('/bandeja', requirePermission('ale-bet', 'pedidos.read'), async (req, res) => {
+  const user = req.user as JwtPayload
+  const role = actorRole(user)
+  const requestedTray = typeof req.query.bandeja === 'string' ? req.query.bandeja : undefined
+  const where: Prisma.PedidoWhereInput = {}
+  const billingTray = role === 'facturacion' || requestedTray === 'FACTURACION'
+
+  if (billingTray) {
+    Object.assign(where, automationDocumentTrayWhere())
+  } else {
+    Object.assign(where, visibleEnOperacion)
+    if (role === 'vendedor') where.vendedorId = user.sub
+    if (role === 'armador') where.origen = 'MANUAL'
+  }
+
+  const requestedLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : Number.NaN
+  const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 50
+  const cursor = typeof req.query.cursor === 'string' && req.query.cursor.length <= 64 ? req.query.cursor : undefined
+  const rows = await prisma.pedido.findMany({
+    where,
+    select: {
+      id: true,
+      numero: true,
+      armadorId: true,
+      origen: true,
+      estado: true,
+      cancelacionSolicitadaAt: true,
+      createdAt: true,
+      updatedAt: true,
+      cliente: { select: { nombre: true, direccion: true, localidad: true, provincia: true, estado: true } },
+      items: { select: { cantidad: true, cantidadEntregada: true, producto: { select: { unidadesPorCaja: true } } } },
+      remitos: { where: { estado: 'VIGENTE' }, select: { estado: true } },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    cursor: cursor ? { id: cursor } : undefined,
+    skip: cursor ? 1 : undefined,
+    take: limit + 1,
+  })
+  const hasNextPage = rows.length > limit
+  const items = hasNextPage ? rows.slice(0, limit) : rows
+  res.json({ items, nextCursor: hasNextPage ? items.at(-1)?.id ?? null : null })
 })
 
 router.get('/:id', requirePermission('ale-bet', 'pedidos.read'), async (req, res) => {
@@ -296,8 +388,11 @@ router.post('/:id/ampliaciones', requirePermission('ale-bet', 'pedidos.edit'), a
   try {
     const result = await idem(user, 'ale-bet.pedido.ampliar-confirmado', String(req.params.id), req.method, parsed.data, req.rawHeaders, async (tx) => {
       const pedido = await lockOrder(tx, String(req.params.id))
-      if (pedido.origen !== 'AUTOMATION' || pedido.estado !== 'APROBADO') {
-        throw new ConflictError('Solo se pueden ampliar pedidos Automation confirmados')
+      if (pedido.origen !== 'AUTOMATION' || !['APROBADO', 'DESPACHADO'].includes(pedido.estado)) {
+        throw new ConflictError('Solo se pueden ampliar pedidos Automation confirmados pendientes de entrega')
+      }
+      if (pedido.remitos.some((remito) => remito.estado === 'VIGENTE')) {
+        throw new ConflictError('No se puede ampliar un pedido que ya tiene una entrega emitida')
       }
       if (actorRole(user) !== 'admin') throw new ForbiddenError('Solo un administrador puede ampliar pedidos confirmados')
       assertVersion(pedido, parsed.data.expectedVersion)
@@ -336,6 +431,110 @@ router.post('/:id/ampliaciones', requirePermission('ale-bet', 'pedidos.edit'), a
         'PEDIDO_CONFIRMADO_AMPLIADO',
         { items: pedido.items.map((item) => ({ productoId: item.productoId, cantidad: item.cantidad })) },
         { additions, items: updated.items.map((item) => ({ productoId: item.productoId, cantidad: item.cantidad })) },
+      )
+      return updated
+    })
+    await syncStockProjectionAfterCommit()
+    if (result.replayed) res.setHeader('Idempotency-Replayed', 'true')
+    res.json(result.body)
+  } catch (error) { errorResponse(error, res) }
+})
+
+/**
+ * A confirmed Automation order has already consumed its stock.  This endpoint
+ * receives the desired final quantities and reconciles only the difference:
+ * increases allocate fresh FEFO stock and decreases return the exact consumed
+ * reservation before reducing the order line.
+ */
+router.post('/:id/ajustes', requirePermission('ale-bet', 'pedidos.edit'), async (req, res) => {
+  const parsed = adjustmentSchema.safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: 'Debe indicar las cantidades finales del pedido' }); return }
+  const user = req.user as JwtPayload
+  try {
+    const result = await idem(user, 'ale-bet.pedido.ajustar-confirmado', String(req.params.id), req.method, parsed.data, req.rawHeaders, async (tx) => {
+      const pedido = await lockOrder(tx, String(req.params.id))
+      if (pedido.origen !== 'AUTOMATION' || !['APROBADO', 'DESPACHADO'].includes(pedido.estado)) {
+        throw new ConflictError('Solo se pueden ajustar pedidos Automation confirmados pendientes de entrega')
+      }
+      if (pedido.remitos.some((remito) => remito.estado === 'VIGENTE')) {
+        throw new ConflictError('No se puede ajustar un pedido que ya tiene una entrega emitida')
+      }
+      if (actorRole(user) !== 'admin') throw new ForbiddenError('Solo un administrador puede ajustar pedidos confirmados')
+      assertVersion(pedido, parsed.data.expectedVersion)
+
+      const targets = consolidateAdjustmentTargets(parsed.data.items)
+      const targetByProduct = new Map(targets.map((item) => [item.productoId, item.cantidad]))
+      const currentByProduct = new Map<string, number>()
+      const deliveredByProduct = new Map<string, number>()
+      for (const item of pedido.items) {
+        currentByProduct.set(item.productoId, (currentByProduct.get(item.productoId) ?? 0) + item.cantidad)
+        deliveredByProduct.set(item.productoId, (deliveredByProduct.get(item.productoId) ?? 0) + item.cantidadEntregada)
+      }
+
+      for (const [productoId, delivered] of deliveredByProduct) {
+        if ((targetByProduct.get(productoId) ?? 0) < delivered) {
+          throw new ConflictError('La cantidad final no puede ser menor que la ya entregada')
+        }
+      }
+
+      const additions = targets
+        .map((item) => ({ ...item, cantidad: item.cantidad - (currentByProduct.get(item.productoId) ?? 0) }))
+        .filter((item) => item.cantidad > 0)
+      const reductions = [...currentByProduct.entries()]
+        .map(([productoId, cantidad]) => ({ productoId, cantidad: cantidad - (targetByProduct.get(productoId) ?? 0) }))
+        .filter((item) => item.cantidad > 0)
+      if (additions.length === 0 && reductions.length === 0) {
+        throw new ConflictError('No se detectaron cambios en las cantidades del pedido')
+      }
+      if (reductions.length > 0 && !parsed.data.motivo) {
+        throw new ConflictError('Indicá el motivo del ajuste que repone stock')
+      }
+
+      if (additions.length > 0) {
+        const products = await tx.producto.findMany({
+          where: { id: { in: additions.map((item) => item.productoId) }, activo: true },
+          select: { id: true },
+        })
+        if (products.length !== additions.length) throw new ConflictError('Uno o más productos ya no están activos')
+      }
+
+      if (reductions.length > 0) {
+        const itemReductions = planConfirmedOrderItemReduction(pedido, reductions)
+        await returnConsumedReservations(
+          tx,
+          pedido.id,
+          user.sub,
+          itemReductions.map(({ itemId, ...item }) => ({ ...item, itemPedidoId: itemId })),
+          parsed.data.motivo ?? 'Ajuste de pedido confirmado',
+        )
+        await applyConfirmedOrderItemReduction(tx, pedido, itemReductions)
+      }
+      if (additions.length > 0) {
+        const newItems = [] as Array<{ id: string; productoId: string; cantidad: number }>
+        for (const item of additions) {
+          const created = await tx.itemPedido.create({
+            data: { pedidoId: pedido.id, productoId: item.productoId, cantidad: item.cantidad },
+            select: { id: true, productoId: true, cantidad: true },
+          })
+          newItems.push(created)
+        }
+        await reserveFefo(tx, pedido.id, newItems)
+        await consumeActiveReservations(tx, pedido.id, user.sub)
+      }
+
+      const updated = await tx.pedido.update({
+        where: { id: pedido.id },
+        data: { version: { increment: 1 } },
+        include: { cliente: true, items: { include: { producto: true } }, remitos: true },
+      })
+      await audit(
+        tx,
+        updated.id,
+        user.sub,
+        'PEDIDO_CONFIRMADO_AJUSTADO',
+        { items: [...currentByProduct.entries()].map(([productoId, cantidad]) => ({ productoId, cantidad })) },
+        { items: targets, additions, reductions },
+        parsed.data.motivo,
       )
       return updated
     })

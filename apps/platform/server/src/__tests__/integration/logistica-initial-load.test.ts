@@ -36,8 +36,25 @@ describe('initial logistics load physical PostgreSQL contract', () => {
   }, 30000)
 
   afterAll(async () => {
-    await db?.$disconnect(); await admin?.query(`DROP DATABASE IF EXISTS ${quote(databaseName)} WITH (FORCE)`); await admin?.end()
-  })
+    let disconnectTimer: ReturnType<typeof setTimeout> | undefined
+    let cleanupError: unknown
+    try {
+      await Promise.race([db.$disconnect(), new Promise<never>((_, reject) => { disconnectTimer = setTimeout(() => reject(new Error('Timed out disconnecting logistics test database')), 15000) })])
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith('Timed out disconnecting')) cleanupError = error
+    } finally {
+      if (disconnectTimer) clearTimeout(disconnectTimer)
+    }
+    try {
+      if (databaseName) {
+          await admin.query(`DROP DATABASE IF EXISTS ${quote(databaseName)} WITH (FORCE)`)
+          const remaining = await admin.query<{ datname: string }>('SELECT datname FROM pg_database WHERE datname = $1', [databaseName])
+          if (remaining.rowCount) cleanupError ??= new Error(`Logistics test database remains: ${databaseName}`)
+      }
+    } catch (error) { cleanupError ??= error }
+    finally { await admin.end() }
+    if (cleanupError) throw cleanupError
+  }, 120000)
 
   it('applies and replays without touching demo rows or creating movements', async () => {
     const demo = await db.producto.create({ data: { nombre: 'DEMO EXISTENTE', sku: 'DEMO-001', unidadesPorCaja: 6 } })

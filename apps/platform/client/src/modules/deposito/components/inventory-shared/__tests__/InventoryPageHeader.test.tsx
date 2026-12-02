@@ -4,6 +4,22 @@ import { InventoryPageHeader } from '../InventoryPageHeader'
 import { MercadoFilter } from '../mercado-filter'
 
 describe('InventoryPageHeader', () => {
+  it('can display three summary cards in one row', () => {
+    render(
+      <InventoryPageHeader
+        title="Órdenes"
+        statsColumns={3}
+        stats={[
+          { label: 'solicitudes', value: 5 },
+          { label: 'pendientes', value: 2 },
+          { label: 'confirmadas', value: 11 },
+        ]}
+      />,
+    )
+
+    expect(screen.getByRole('region', { name: 'Resumen' })).toHaveClass('sm:grid-cols-3')
+  })
+
   it('keeps contextual opening actions out of the market filter bar', () => {
     const onChangeMercado = vi.fn()
 

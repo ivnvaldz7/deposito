@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import Sidebar from './components/Sidebar'
 import { PermissionRoute } from '@/components/guards/PermissionRoute'
 
@@ -25,12 +25,15 @@ function LoadingFallback() {
 }
 
 export default function AleBetModule() {
+  const location = useLocation()
+
   return (
     <div className="flex min-h-screen bg-background">
       <Sidebar />
       <div className="flex flex-col flex-1 min-w-0 md:ml-[280px]">
         <main className="flex-1 overflow-y-auto p-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] sm:p-5 sm:pb-[calc(env(safe-area-inset-bottom)+5.5rem)] md:p-margin-desktop">
           <Suspense fallback={<LoadingFallback />}>
+            <div key={location.pathname} className="animate-content-enter">
             <Routes>
               <Route index element={<Navigate to="dashboard" replace />} />
               <Route path="dashboard" element={<PermissionRoute app="ale-bet" permission="dashboard.read"><DashboardPage /></PermissionRoute>} />
@@ -47,6 +50,7 @@ export default function AleBetModule() {
               <Route path="ventas" element={<PermissionRoute app="ale-bet" permission="facturacion.read"><VentasPage /></PermissionRoute>} />
               <Route path="*" element={<Navigate to="dashboard" replace />} />
             </Routes>
+            </div>
           </Suspense>
         </main>
       </div>

@@ -18,6 +18,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/inventory-sh
 import { MERCADOS, type Mercado } from '../components/inventory-shared/mercados'
 import { StockChip } from '../components/inventory-shared/stock-chip'
 import { getStockStatus } from '../lib/stock-status'
+import { findClosestMatches } from '../lib/fuzzy-search'
 import {
   Table,
   TableHeader,
@@ -278,24 +279,27 @@ export default function EtiquetasPage() {
     })
   }, [setSearchParams])
   const sortedEtiquetas = useMemo(() => sortEtiquetas(allEtiquetas), [allEtiquetas])
-  const etiquetas = useMemo(() => {
+  const { etiquetas, hasApproximateMatches } = useMemo(() => {
     const selected = hasFocusSignal
       ? sortedEtiquetas.find((item) =>
           (productoIdFiltro && item.productoId === productoIdFiltro)
           || (productoFiltro && normalizeProducto(getDisplayName(item)) === normalizeProducto(productoFiltro)))
       : undefined
-    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selected) return []
+    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selected) {
+      return { etiquetas: [], hasApproximateMatches: false }
+    }
     let byMercado = selected || mercadoFiltro === 'todos' ? sortedEtiquetas : sortedEtiquetas.filter((e) => e.mercado === mercadoFiltro)
     if (stockBajoFiltro) {
       byMercado = byMercado.filter(e => getStockStatus(e.cantidad, e.stockMinimo) === 'bajo')
     }
-    if (search.trim()) {
-      const query = normalizeProducto(search)
-      byMercado = byMercado.filter((etiqueta) => normalizeProducto(getDisplayName(etiqueta)).includes(query))
+    if (!productoFiltro || selected) {
+      const result = findClosestMatches(byMercado, search, getDisplayName)
+      return { etiquetas: result.matches, hasApproximateMatches: result.isApproximate }
     }
-    if (!productoFiltro || selected) return byMercado
     const target = normalizeProducto(productoFiltro)
-    return byMercado.filter((e) => normalizeProducto(getDisplayName(e)) === target)
+    const exactProductMatches = byMercado.filter((e) => normalizeProducto(getDisplayName(e)) === target)
+    const result = findClosestMatches(exactProductMatches, search, getDisplayName)
+    return { etiquetas: result.matches, hasApproximateMatches: result.isApproximate }
   }, [sortedEtiquetas, mercadoFiltro, stockBajoFiltro, productoFiltro, productoIdFiltro, hasFocusSignal, getDisplayName, search])
 
   async function handleDelete(id: string) {
@@ -322,12 +326,19 @@ export default function EtiquetasPage() {
           warning: stockBajoCount > 0 || stockBajoFiltro,
           onClick: () => setStockBajoFiltro((prev) => !prev)
         },
-      ]} actionSlot={<label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant" /><input aria-label="Buscar etiqueta" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar etiqueta..." className="input-field min-h-11 w-full pl-10 sm:w-72" /></label>}>
-        <MercadoFilter mercadoActivo={mercadoFiltro} onChangeMercado={handleMercadoChange} totalCount={allEtiquetas.length} countsByMercado={countsByMercado} />
+      ]} hideStatsOnMobile actionSlot={<label className="relative block"><Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-primary" /><input aria-label="Buscar etiqueta" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar etiqueta..." className="input-field min-h-14 w-full rounded-xl border-primary/30 bg-surface-container-high pl-11 text-base shadow-sm transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/30 sm:min-h-11 sm:w-72 sm:pl-10" /></label>}>
+        <div className="space-y-2">
+          <p className="px-1 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Mercados</p>
+          <MercadoFilter mercadoActivo={mercadoFiltro} onChangeMercado={handleMercadoChange} totalCount={allEtiquetas.length} countsByMercado={countsByMercado} />
+        </div>
       </InventoryPageHeader>
       {etiquetas.length === 0 ? <EmptyState message={productoFiltro ? 'No se encontró esa etiqueta con los filtros aplicados.' : 'No hay etiquetas para este mercado.'} />
       : (
         <>
+          <div className="flex items-center justify-between gap-3 px-1 text-sm text-on-surface-variant md:hidden">
+            <span>{etiquetas.length} {etiquetas.length === 1 ? 'resultado' : 'resultados'}</span>
+            {hasApproximateMatches && <span role="status" className="text-right text-primary">Coincidencias aproximadas</span>}
+          </div>
           <InventoryDataSurface label="Inventario de etiquetas"><div className="hidden md:block">
             <Table>
               <TableHeader><TableRow><TableHead>Artículo</TableHead><TableHead className="w-36">Mercado</TableHead><TableHead className="w-32">Cantidad</TableHead></TableRow></TableHeader>
@@ -343,8 +354,8 @@ export default function EtiquetasPage() {
             </Table>
           </div></InventoryDataSurface>
           <div className="md:hidden space-y-2">
-            {etiquetas.map((e) => (
-              <div key={e.id} {...focus.targetProps(e.id)} className={`bg-surface-container-low focus:outline-none rounded px-4 py-3 flex items-center justify-between gap-3 ${focus.isFocused(e.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}>
+            {etiquetas.map((e, index) => (
+              <div key={`${e.id}-${mercadoFiltro}-${search}`} {...focus.targetProps(e.id)} style={{ animationDelay: `${Math.min(index, 6) * 35}ms` }} className={`animate-fade-up bg-surface-container-low focus:outline-none rounded px-4 py-3 flex items-center justify-between gap-3 ${focus.isFocused(e.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}>
                 <div className="flex-1 min-w-0">
                   <p className="font-body text-on-surface text-sm truncate">{getDisplayName(e)}</p>
                   <div className="flex items-center gap-2 mt-1 flex-wrap">

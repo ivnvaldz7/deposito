@@ -10,8 +10,10 @@ import { sseManager } from '../lib/sse-manager'
 import { isStockBajo } from '../lib/stock-status'
 import { eventBus } from '@platform/core'
 import { resolveUniqueFrascoCandidate } from './shared/frasco-inventory-resolution'
-import { descontarStockOrden, OrdenStockError } from '../services/orden-stock-service'
+import { descontarStockOrden, OrdenStockError, reintegrarStockOrden } from '../services/orden-stock-service'
 import { syncDepositoStockSheetsAfterCommit } from '../services/stock-sheets-projection'
+import { categoriaZerox } from '../services/zerox-catalogo'
+import { calcularCoberturasOrdenes } from '../services/orden-coverage-service'
 
 const router = Router()
 
@@ -29,7 +31,7 @@ function archiveCutoff(): Date {
 // ─── Schemas ──────────────────────────────────────────────────────────────────
 
 const ordenItemSchema = z.object({
-  categoria: z.enum(['droga', 'estuche', 'etiqueta', 'frasco']),
+  categoria: z.enum(['droga', 'estuche', 'etiqueta', 'frasco', 'material_empaque']),
   productoId: z.string().uuid(),
   mercado: z.enum(MERCADOS).optional(),
   cantidad: z.number().finite().positive(),
@@ -45,9 +47,24 @@ const agregarItemsSchema = z.object({ items: z.array(ordenItemSchema).min(1).max
 
 const actualizarCantidadSchema = z.object({ cantidad: z.number().finite().positive() })
 
+const regularizarOrdenSchema = z.object({
+  cantidadEntregada: z.number().finite().positive(),
+  motivo: z.string().trim().min(3, 'Indicá el motivo de la regularización').max(500),
+})
+
 const aprobarOrdenSchema = z.object({
   loteIdPreferido: z.string().uuid().optional(),
+  cantidadEntregaSolicitada: z.number().finite().positive().optional(),
+  cantidadParcialConfirmada: z.number().finite().positive().optional(),
 }).optional().transform((data) => data ?? {})
+
+const coberturaItemSchema = z.object({
+  categoria: z.enum(['droga', 'estuche', 'etiqueta', 'frasco', 'material_empaque']),
+  productoId: z.string().uuid(),
+  mercado: z.enum(MERCADOS).optional(),
+  ordenId: z.string().uuid().optional(),
+})
+const coberturasSchema = z.object({ items: z.array(coberturaItemSchema).min(1).max(300) })
 
 const rechazarSchema = z.object({ motivoRechazo: z.string().trim().max(500).optional() }).optional().transform((data) => data ?? {})
 
@@ -56,7 +73,6 @@ function isSolicitante(req: Request): boolean {
 }
 
 function validarItems(items: Array<z.infer<typeof ordenItemSchema>>): string | null {
-  const seen = new Set<string>()
   for (const item of items) {
     if ((item.categoria === 'estuche' || item.categoria === 'etiqueta') && !item.mercado) {
       return 'El campo mercado es obligatorio para estuches y etiquetas'
@@ -64,9 +80,6 @@ function validarItems(items: Array<z.infer<typeof ordenItemSchema>>): string | n
     if ((item.categoria === 'droga' || item.categoria === 'frasco') && item.mercado) {
       return 'El mercado solo aplica a estuches y etiquetas'
     }
-    const duplicateKey = `${item.productoId}:${item.mercado ?? ''}`
-    if (seen.has(duplicateKey)) return 'No repitas el mismo producto dentro de una solicitud'
-    seen.add(duplicateKey)
   }
   return null
 }
@@ -125,6 +138,9 @@ async function checkStockBajo(
         ? await prisma.inventarioFrasco.findUnique({ where: { productoId } })
         : resolveUniqueFrascoCandidate(productoNombre, await prisma.inventarioFrasco.findMany())
       if (f && isStockBajo(f.cantidadCajas, stockMinimo)) return f.cantidadCajas
+    } else if (categoria === 'material_empaque' && productoId) {
+      const material = await prisma.inventarioMaterialEmpaque.findFirst({ where: { productoId } })
+      if (material && isStockBajo(material.cantidad, stockMinimo)) return material.cantidad
     }
   } catch { /* no crítico */ }
   return null
@@ -162,6 +178,10 @@ router.post(
       const product = products[index]
       if (!product || !product.activo || product.categoria !== items[index]!.categoria) {
         res.status(400).json({ message: 'Elegí productos activos de la categoría correspondiente' })
+        return
+      }
+      if (product.categoria === 'material_empaque' && categoriaZerox(product) !== 'tapa') {
+        res.status(400).json({ message: 'Por ahora solo se pueden solicitar tapas del material de empaque' })
         return
       }
     }
@@ -245,6 +265,10 @@ router.post(
         res.status(400).json({ message: 'Elegí productos activos de la categoría correspondiente' })
         return
       }
+      if (product.categoria === 'material_empaque' && categoriaZerox(product) !== 'tapa') {
+        res.status(400).json({ message: 'Por ahora solo se pueden solicitar tapas del material de empaque' })
+        return
+      }
     }
 
     const id = req.params['id'] as string
@@ -257,14 +281,6 @@ router.post(
 
         const grupoId = base.grupoId ?? randomUUID()
         if (!base.grupoId) await tx.ordenProduccion.update({ where: { id }, data: { grupoId } })
-        const existentes = await tx.ordenProduccion.findMany({ where: { grupoId } })
-        const existingKeys = new Set(existentes.map((orden) => `${orden.productoId}:${orden.mercado ?? ''}`))
-        for (const item of result.data.items) {
-          const key = `${item.productoId}:${item.mercado ?? ''}`
-          if (existingKeys.has(key)) throw new Error('HTTP_409: Ese producto ya está incluido en la solicitud')
-          existingKeys.add(key)
-        }
-
         const ordenes = []
         for (const [index, item] of result.data.items.entries()) {
           ordenes.push(await tx.ordenProduccion.create({
@@ -395,6 +411,21 @@ router.get(
 
 // ─── GET /api/ordenes/:id — detalle ──────────────────────────────────────────
 
+router.post('/coberturas', authenticate, requirePermission('deposito', 'ordenes.read'), async (req: Request, res: Response): Promise<void> => {
+  const parsed = coberturasSchema.safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ message: 'Consulta de cobertura inválida' }); return }
+  try {
+    res.json(await calcularCoberturasOrdenes(parsed.data.items))
+  } catch (error) {
+    const code = error instanceof Error ? error.message : ''
+    if (code === 'PRODUCTO_NO_ELEGIBLE' || code === 'MERCADO_REQUERIDO' || code === 'ORDEN_NO_COINCIDE') {
+      res.status(400).json({ message: 'Producto, mercado u orden no elegible para esta consulta' })
+      return
+    }
+    res.status(500).json({ message: 'No se pudo calcular la cobertura' })
+  }
+})
+
 router.get(
   '/:id/lotes-disponibles',
   authenticate,
@@ -490,11 +521,27 @@ router.post(
 
         const cantidadEntregadaAnterior = orden.cantidadEntregada ?? 0
         const pendienteAnterior = Math.max(0, orden.cantidad - cantidadEntregadaAnterior)
+        const cantidadEntregaSolicitada = body.data.cantidadEntregaSolicitada ?? pendienteAnterior
+        if (cantidadEntregaSolicitada > pendienteAnterior) {
+          throw new Error('HTTP_400: La cantidad supera el saldo pendiente de la orden')
+        }
+        if (orden.categoria !== 'droga' && !Number.isInteger(cantidadEntregaSolicitada)) {
+          throw new Error('HTTP_400: La cantidad debe ser un número entero para este producto')
+        }
         const { cantidadDescontada } = await descontarStockOrden(
           tx,
-          { ...orden, cantidad: pendienteAnterior, loteIdPreferido: body.data.loteIdPreferido },
+          { ...orden, cantidad: cantidadEntregaSolicitada, loteIdPreferido: body.data.loteIdPreferido },
           req.depositoUser!.id,
         )
+        if (body.data.cantidadEntregaSolicitada !== undefined && Math.abs(cantidadDescontada - cantidadEntregaSolicitada) > ORDEN_QUANTITY_PRECISION) {
+          throw new Error('HTTP_409: El stock cambió y no alcanza para la cantidad elegida. Actualizá la disponibilidad e intentá de nuevo')
+        }
+        if (cantidadDescontada > 0 && (
+          (body.data.cantidadParcialConfirmada !== undefined && Math.abs(body.data.cantidadParcialConfirmada - cantidadDescontada) > ORDEN_QUANTITY_PRECISION) ||
+          (body.data.cantidadEntregaSolicitada === undefined && body.data.cantidadParcialConfirmada === undefined && cantidadDescontada + ORDEN_QUANTITY_PRECISION < pendienteAnterior)
+        )) {
+          throw new Error('HTTP_409: La entrega parcial requiere confirmación. Revisá el stock disponible e intentá de nuevo')
+        }
         const cantidadEntregada = Number((cantidadEntregadaAnterior + cantidadDescontada).toFixed(9))
         const pendiente = Math.max(0, Number((orden.cantidad - cantidadEntregada).toFixed(9)))
         const completamenteEntregada = pendiente <= ORDEN_QUANTITY_PRECISION
@@ -597,9 +644,118 @@ router.post(
       const message = error instanceof Error ? error.message : ''
       if (message.startsWith('HTTP_404: ')) res.status(404).json({ message: message.slice(10) })
       else if (message.startsWith('HTTP_409: ')) res.status(409).json({ message: message.slice(10) })
+      else if (message.startsWith('HTTP_400: ')) res.status(400).json({ message: message.slice(10) })
       else res.status(500).json({ message: 'Error interno del servidor' })
     }
   }
+)
+
+// ─── POST /api/ordenes/:id/regularizar — corregir producción entregada ───────
+
+router.post(
+  '/:id/regularizar',
+  authenticate,
+  requirePermission('deposito', 'ordenes.adjust'),
+  async (req: Request, res: Response): Promise<void> => {
+    const result = regularizarOrdenSchema.safeParse(req.body)
+    if (!result.success) {
+      res.status(400).json({ message: 'Datos de regularización inválidos', errors: result.error.flatten() })
+      return
+    }
+    const id = req.params['id'] as string
+
+    try {
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM deposito.ordenes_produccion WHERE id = ${id} FOR UPDATE`
+        const orden = await tx.ordenProduccion.findUnique({ where: { id } })
+        if (!orden) throw new Error('HTTP_404: Orden no encontrada')
+        if (orden.estado === 'rechazada') throw new Error('HTTP_409: No se puede regularizar una orden rechazada')
+        if (orden.categoria !== 'droga' && !Number.isInteger(result.data.cantidadEntregada)) {
+          throw new Error('HTTP_409: La cantidad debe ser entera para materiales de empaque')
+        }
+
+        const cantidadAnterior = orden.cantidadEntregada ?? 0
+        const diferenciaEntregada = Number((result.data.cantidadEntregada - cantidadAnterior).toFixed(9))
+        const justificacion = `Regularización de orden: ${result.data.motivo}`
+
+        if (diferenciaEntregada > ORDEN_QUANTITY_PRECISION) {
+          const { cantidadDescontada } = await descontarStockOrden(
+            tx,
+            { ...orden, cantidad: diferenciaEntregada, justificacion },
+            req.depositoUser!.id,
+          )
+          // Una regularización declara un hecho consumado: no se permite que
+          // el resultado quede sólo parcialmente asentado por falta de stock.
+          if (cantidadDescontada + ORDEN_QUANTITY_PRECISION < diferenciaEntregada) {
+            throw new Error(`HTTP_409: No hay stock suficiente para registrar ${result.data.cantidadEntregada} como cantidad entregada`)
+          }
+        } else if (diferenciaEntregada < -ORDEN_QUANTITY_PRECISION) {
+          await reintegrarStockOrden(tx, orden, Math.abs(diferenciaEntregada), req.depositoUser!.id, justificacion)
+        }
+
+        const ordenActualizada = await tx.ordenProduccion.update({
+          where: { id },
+          data: {
+            cantidad: result.data.cantidadEntregada,
+            cantidadEntregada: result.data.cantidadEntregada,
+            estado: 'aprobada',
+            aprobadoPor: orden.aprobadoPor ?? req.depositoUser!.id,
+            motivoAjuste: result.data.motivo,
+            ajustadoPor: req.depositoUser!.id,
+            ajustadoAt: new Date(),
+          },
+          include: {
+            solicitante: { select: { id: true, name: true, role: true } },
+            aprobador: { select: { id: true, name: true } },
+          },
+        })
+        return { orden: ordenActualizada, diferenciaEntregada }
+      })
+
+      const diferenciaStock = -updated.diferenciaEntregada
+      if (updated.diferenciaEntregada !== 0 && (updated.orden.categoria === 'estuche' || updated.orden.categoria === 'etiqueta' || updated.orden.categoria === 'frasco')) {
+        void syncDepositoStockSheetsAfterCommit()
+      }
+
+      const timestamp = new Date().toISOString()
+      const textoCambio = updated.diferenciaEntregada > 0
+        ? `Stock de ${updated.orden.productoNombre} actualizado (−${updated.diferenciaEntregada})`
+        : updated.diferenciaEntregada < 0
+          ? `Stock de ${updated.orden.productoNombre} reintegrado (+${Math.abs(updated.diferenciaEntregada)})`
+          : `Orden de ${updated.orden.productoNombre} regularizada sin diferencia de stock`
+      sseManager.broadcastGlobal({
+        tipo: 'stock_actualizado',
+        mensaje: textoCambio,
+        datos: { producto: updated.orden.productoNombre, productoId: updated.orden.productoId, categoria: updated.orden.categoria, mercado: updated.orden.mercado, cantidad: diferenciaStock, tipo: 'regularizacion_orden' },
+        timestamp,
+      })
+      eventBus.emit({ app: 'deposito', tipo: 'stock_actualizado', titulo: 'Stock regularizado', mensaje: textoCambio, timestamp })
+      sseManager.broadcastToUser(
+        {
+          tipo: 'orden_actualizada',
+          mensaje: `Tu orden de ${updated.orden.productoNombre} fue regularizada a ${updated.orden.cantidadEntregada}`,
+          datos: { ordenId: updated.orden.id, producto: updated.orden.productoNombre, estado: updated.orden.estado, entregada: updated.orden.cantidadEntregada, motivo: updated.orden.motivoAjuste },
+          timestamp,
+        },
+        updated.orden.solicitanteId,
+      )
+      eventBus.emit({
+        app: 'deposito', tipo: 'orden_actualizada', titulo: 'Orden regularizada',
+        mensaje: `Orden de ${updated.orden.productoNombre} regularizada`, userId: updated.orden.solicitanteId,
+        link: `/deposito/ordenes/${updated.orden.id}`, timestamp,
+      })
+      res.json({ ...updated, diferenciaStock })
+    } catch (error) {
+      if (error instanceof OrdenStockError) {
+        res.status(error.code === 'MERCADO_REQUERIDO' ? 400 : 409).json({ message: error.message, code: error.code })
+        return
+      }
+      const message = error instanceof Error ? error.message : ''
+      if (message.startsWith('HTTP_404: ')) res.status(404).json({ message: message.slice(10) })
+      else if (message.startsWith('HTTP_409: ')) res.status(409).json({ message: message.slice(10) })
+      else res.status(500).json({ message: 'Error interno del servidor' })
+    }
+  },
 )
 
 // Legacy execution endpoint is intentionally disabled: approval now performs

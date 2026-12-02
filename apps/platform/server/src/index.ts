@@ -16,6 +16,8 @@ import { platformDb } from '@platform/db'
 import { getHealthResponse } from './health'
 import { syncStockProjectionAfterCommit } from './routes/ale-bet/stock-projection/direct-sync'
 import { syncDepositoStockSheetsAfterCommit } from './deposito/services/stock-sheets-projection'
+import { asyncHandler, wrapRouterAsyncErrors } from './middlewares/async-errors'
+import { httpErrorHandler } from './middlewares/http-error-handler'
 
 const app = express()
 const PORT = Number(process.env.PORT ?? 3000)
@@ -40,23 +42,23 @@ app.use(cors({
 }))
 app.use(express.json())
 
-app.get('/api/health', async (_req, res) => {
+app.get('/api/health', asyncHandler(async (_req, res) => {
   const health = await getHealthResponse(() => platformDb.$queryRaw`SELECT 1`)
   res.status(health.statusCode).json(health.body)
-})
+}))
 
 // Auth routes (public — no JWT required)
-app.use('/api/auth', authRoutes)
+app.use('/api/auth', wrapRouterAsyncErrors(authRoutes))
 
 // Bootstrap route (gated por env vars, no requiere JWT)
-app.use('/api', createBootstrapRoutes())
+app.use('/api', wrapRouterAsyncErrors(createBootstrapRoutes()))
 
 // Module routes (JWT required)
-app.use('/api/notifications', verifyToken, notificationRoutes)
-app.use('/api/admin', verifyToken, createAdminRoutes())
-app.use('/api/deposito/events', depositoEventsRoutes)
-app.use('/api/deposito', verifyToken, createDepositoRoutes())
-app.use('/api/ale-bet', verifyToken, createAleBetRoutes())
+app.use('/api/notifications', verifyToken, wrapRouterAsyncErrors(notificationRoutes))
+app.use('/api/admin', verifyToken, wrapRouterAsyncErrors(createAdminRoutes()))
+app.use('/api/deposito/events', wrapRouterAsyncErrors(depositoEventsRoutes))
+app.use('/api/deposito', verifyToken, wrapRouterAsyncErrors(createDepositoRoutes()))
+app.use('/api/ale-bet', verifyToken, wrapRouterAsyncErrors(createAleBetRoutes()))
 
 const clientDistPath = path.resolve(__dirname, '../../client/dist')
 const clientIndexPath = path.join(clientDistPath, 'index.html')
@@ -81,12 +83,7 @@ if (existsSync(clientIndexPath)) {
   console.warn(`[static] Client build not found at ${clientDistPath}`)
 }
 
-// Error handler
-app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  const message = err instanceof Error ? err.message : 'Error interno del servidor'
-  console.error('Error:', err)
-  res.status(500).json({ error: message })
-})
+app.use(httpErrorHandler)
 
 // Wire notification persistence to event bus
 eventBus.on(createNotificationHandler(platformDb as any))

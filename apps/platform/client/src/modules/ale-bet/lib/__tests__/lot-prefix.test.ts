@@ -7,7 +7,12 @@ describe('suggestedLotPrefix', () => {
     expect(suggestedLotPrefix('OLIVITASAN PLUS 500 ML')).toBe('PL')
   })
 
-  it('falls back to the first two letters for other products', () => {
-    expect(suggestedLotPrefix('Aminoácidos 1 L')).toBe('AM')
+  it('uses AO for Aminoácidos and preserves AI for its injectable line', () => {
+    expect(suggestedLotPrefix('Aminoácidos 1 L')).toBe('AO')
+    expect(suggestedLotPrefix('Aminoácidos inyectable 100 ML')).toBe('AI')
+  })
+
+  it('falls back to the first two letters for unrelated products', () => {
+    expect(suggestedLotPrefix('Amantina 500 ML')).toBe('AM')
   })
 })

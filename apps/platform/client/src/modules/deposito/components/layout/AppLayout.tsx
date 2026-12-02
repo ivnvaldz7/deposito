@@ -1,12 +1,16 @@
 import { useEffect } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { CommandPalette } from '../command-palette/CommandPalette'
 import { useCommandPaletteStore } from '../../stores/command-palette-store'
 import { useSSE } from '../../hooks/use-sse'
+import { useAuthStore } from '@/stores/auth-store'
+import { can } from '@/lib/permissions'
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const user = useAuthStore((state) => state.user)
   const togglePalette = useCommandPaletteStore((s) => s.togglePalette)
 
   useSSE()
@@ -17,16 +21,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const isInput = target instanceof HTMLInputElement ||
                       target instanceof HTMLTextAreaElement ||
                       target instanceof HTMLSelectElement ||
-                      target.isContentEditable
+                      (target instanceof HTMLElement && target.isContentEditable)
 
       if (e.key === 'K' && e.shiftKey && !isInput) {
         e.preventDefault()
         togglePalette()
       }
+
+      const isModalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      if (typeof e.key === 'string' && e.key.toLowerCase() === 'n' && e.shiftKey && !isInput && !isModalOpen && can(user, 'deposito', 'ingresos.create')) {
+        e.preventDefault()
+        navigate('/deposito/ingresos')
+      }
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [togglePalette])
+  }, [navigate, togglePalette, user])
 
   return (
     <div className="flex min-h-screen bg-background">

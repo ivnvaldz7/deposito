@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Minus, Plus } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, LoaderCircle, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import type { PedidoDisponibilidadStock } from '../lib/api'
 
@@ -51,6 +51,7 @@ export function LotAllocationSelector({
   submitting,
   processingLabel,
   errorMessage,
+  onRefresh,
   confirmLabel,
   onCancel,
   onConfirm,
@@ -62,6 +63,7 @@ export function LotAllocationSelector({
   submitting?: boolean
   processingLabel?: string
   errorMessage?: string | null
+  onRefresh?: () => void
   confirmLabel?: string
   onCancel: () => void
   onConfirm: (selecciones: Selection[]) => void
@@ -130,20 +132,26 @@ export function LotAllocationSelector({
           </div>
         </div>
 
-        <div className="mt-5 space-y-4">
-          {items.map((item) => {
+        <div className="mt-6 space-y-6">
+          {items.map((item, index) => {
             const candidates = (disponibilidad.lotes ?? [])
               .filter((lote) => lote.itemPedidoId === item.id)
             const lotGroups = groupByLot(candidates)
+            const selectableLotGroups = lotGroups.filter((lote) => {
+              const automaticTransfer = disponibilidad.transferencias
+                .filter((transfer) => transfer.productoId === item.productoId && transfer.loteId === lote.loteId)
+                .reduce((total, transfer) => total + transfer.cantidad, 0)
+              return (lote.deposito?.disponible ?? 0) + automaticTransfer > 0
+            })
             const selected = selecciones.filter((entry) => entry.itemPedidoId === item.id).reduce((total, entry) => total + entry.cantidad, 0)
             return (
-              <article key={item.id} className="rounded-xl border border-white/10 bg-surface-container-high p-4">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="font-bold text-on-surface">{item.nombre}</h3>
+              <article key={item.id} aria-label={`Producto ${item.nombre}`} className="overflow-hidden rounded-xl border border-white/20 border-l-4 border-l-primary/70 bg-surface-container-high shadow-float">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/10 bg-surface-container px-4 py-3">
+                  <h3 className="font-bold text-on-surface"><span className="mr-2 text-xs font-semibold text-primary">{String(index + 1).padStart(2, '0')}</span>{item.nombre}</h3>
                   <p className={selected === item.cantidad ? 'text-sm font-semibold text-success' : 'text-sm font-semibold text-warning'}>{selected} / {item.cantidad} un</p>
                 </div>
-                <div className="mt-3 space-y-2">
-                  {lotGroups.map((lote) => {
+                <div className="space-y-2 p-4">
+                  {selectableLotGroups.map((lote) => {
                     const selectionKey = keyOf(item.id, lote.loteId)
                     const value = selectedByKey.get(selectionKey) ?? 0
                     const automaticTransfer = disponibilidad.transferencias
@@ -155,8 +163,13 @@ export function LotAllocationSelector({
                     const disabled = lote.vencido || availableAfterTransfer === 0
                     const maximumForLot = Math.min(availableAfterTransfer, Math.max(minimumSelection, item.cantidad - (selected - value)))
                     const manualValue = manualValues[selectionKey] ?? String(value)
+                    const cardStyle = lote.vencido
+                      ? 'border-error/50 bg-error/5'
+                      : automaticTransfer > 0
+                        ? 'border-primary/50 bg-primary/5'
+                        : 'border-success/50 bg-success/5'
                     return (
-                      <div key={lote.loteId} className={`rounded-lg border p-3 ${lote.vencido ? 'border-error/40 bg-error/5' : 'border-white/10 bg-surface-container'}`}>
+                      <div key={lote.loteId} className={`rounded-lg border p-3 ${cardStyle}`}>
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                           <p className="text-sm font-bold text-on-surface">Lote {lote.numero}</p>
                           <p className={lote.vencido ? 'text-xs font-semibold text-error' : 'text-xs text-on-surface-variant'}>{lote.vencido ? 'VENCIDO · bloqueado' : dateLabel(lote.fechaVencimiento)}</p>
@@ -200,15 +213,15 @@ export function LotAllocationSelector({
                       </div>
                     )
                   })}
-                  {lotGroups.length === 0 && <p className="text-sm text-error">No hay lotes disponibles para este producto.</p>}
+                  {selectableLotGroups.length === 0 && <p className="text-sm text-error">No hay lotes disponibles en Depósito para este producto.</p>}
                 </div>
               </article>
             )
           })}
         </div>
         {!complete && <p className="mt-4 flex items-center gap-2 text-sm text-warning"><AlertTriangle className="h-4 w-4" />{allowPartial ? 'Las unidades sin asignar quedarán pendientes.' : 'Cada producto debe quedar asignado exactamente a la cantidad solicitada.'}</p>}
-        {processingLabel && <p role="status" aria-live="polite" className="mt-4 text-sm text-on-surface">{processingLabel}</p>}
-        {errorMessage && <div role="alert" className="mt-4 rounded-lg border border-error/40 bg-error/10 p-3 text-sm text-error"><p className="font-semibold">No se pudo confirmar el pedido</p><p>{errorMessage}</p></div>}
+        {submitting && processingLabel && <p role="status" aria-live="polite" className="mt-4 flex items-center gap-2 text-sm text-on-surface"><LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />{processingLabel}</p>}
+        {errorMessage && <div role="alert" className="mt-4 rounded-lg border border-error/40 bg-error/10 p-3 text-sm text-error"><p className="font-semibold">No se pudo confirmar el pedido</p><p>{errorMessage}</p>{onRefresh && <Button variant="outline" onClick={onRefresh} disabled={submitting} className="mt-3 min-h-11">Actualizar disponibilidad</Button>}</div>}
         </div>
         <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-white/10 bg-surface-container-low p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:flex-row sm:justify-end sm:gap-3 sm:p-4">
           <Button variant="outline" onClick={onCancel} disabled={submitting} className="min-h-11">Volver</Button>

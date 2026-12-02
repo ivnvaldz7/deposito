@@ -54,7 +54,38 @@ describe('ingress expiry month HTTP + PostgreSQL', () => {
     app = express(); app.use(express.json()); app.use('/api/deposito/ingresos', router)
   }, 30000)
 
-  afterAll(async () => { await db?.$disconnect(); await admin?.query(`DROP DATABASE IF EXISTS ${quote(databaseName)} WITH (FORCE)`); await admin?.end() })
+  afterAll(async () => {
+    const errores: string[] = []
+    try {
+      if (db) {
+        const started = Date.now()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            db.$disconnect(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Prisma disconnect superó 15 s')), 15000) }),
+          ])
+        } catch (error) { errores.push(error instanceof Error ? error.message : String(error)) }
+        finally {
+          if (timer) clearTimeout(timer)
+          state.db = null
+          console.info(`[Integration cleanup] Prisma disconnect ${Date.now() - started} ms`)
+        }
+      }
+    } finally {
+      try {
+        if (admin && databaseName) {
+          const started = Date.now()
+          await admin.query(`DROP DATABASE IF EXISTS ${quote(databaseName)} WITH (FORCE)`)
+          const remaining = await admin.query<{ exists: boolean }>('SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1) AS exists', [databaseName])
+          if (remaining.rows[0]?.exists) errores.push('La base de ensayo sigue presente después de DROP DATABASE')
+          console.info(`[Integration cleanup] DROP DATABASE ${Date.now() - started} ms; exists=${remaining.rows[0]?.exists ?? 'unknown'}`)
+        } else if (databaseName) errores.push('No hay conexión admin para borrar la base de ensayo')
+      } catch (error) { errores.push(error instanceof Error ? error.message : String(error)) }
+      finally { if (admin) await admin.end() }
+    }
+    if (errores.length) throw new Error(`Limpieza de ingreso mensual incompleta: ${errores.join('; ')}`)
+  }, 120000)
 
   it('rejects the old impossible full-date payload without side effects', async () => {
     const product = await db.depositoProducto.create({ data: { nombreBase: 'ATP', nombreCompleto: 'ATP', categoria: 'droga', estado: 'ACTIVO' } })
@@ -66,7 +97,7 @@ describe('ingress expiry month HTTP + PostgreSQL', () => {
 
   it('persists the new contract at UTC month end through the real endpoint', async () => {
     const product = await db.depositoProducto.create({ data: { nombreBase: 'EDTA', nombreCompleto: 'EDTA', categoria: 'droga', estado: 'ACTIVO' } })
-    const response = await request(app).post('/api/deposito/ingresos').send({ fecha: '2026-08-13', productoId: product.id, lote: 'OK', vencimientoMes: '2028-02', cantidad: 2 })
+    const response = await request(app).post('/api/deposito/ingresos/drogas').set('Idempotency-Key', 'expiry-month-test').send({ fecha: '2026-08-13', items: [{ productoId: product.id, lote: 'OK', vencimientoMes: '2028-02', cantidad: 2 }] })
     expect(response.status).toBe(201)
     const lot = await db.inventarioDroga.findUniqueOrThrow({ where: { productoId_lote: { productoId: product.id, lote: 'OK' } } })
     expect(lot.vencimiento).toEqual(new Date('2028-02-29T00:00:00.000Z'))

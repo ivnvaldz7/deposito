@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { aleBetApi, getHistorialLotes } from '../lib/api'
+import { aleBetApi, getHistorialLotes, searchHistorialLotes } from '../lib/api'
 import { dashboardKeys } from './use-dashboard'
 import { stockKeys } from './use-stock'
 import { sortProductsByNaturalPresentation } from '@/lib/natural-product-order'
@@ -90,7 +90,7 @@ export function useCreateLote() {
 export function useUpdateLote() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ productoId, loteId, ...data }: { productoId: string; loteId: string; cajas?: number; sueltos?: number; activo?: boolean; fechaVencimiento?: string | null }) =>
+    mutationFn: ({ productoId, loteId, ...data }: { productoId: string; loteId: string; cajas?: number; sueltos?: number; fechaVencimiento?: string | null }) =>
       aleBetApi.productos.lotes.update(productoId, loteId, data),
     onSuccess: () => qc.invalidateQueries({ queryKey: productosKeys.all }),
   })
@@ -181,11 +181,29 @@ export function useTransferirStock() {
   })
 }
 
-export function useLotesHistorial(productoId: string, enabled: boolean) {
+export function useLotesHistorial(productoId: string, enabled: boolean, numero = '') {
+  const normalizedNumero = numero.trim()
   return useQuery({
-    queryKey: [...productosKeys.all, 'lotes', productoId, 'historial'] as const,
-    queryFn: () => getHistorialLotes(productoId),
-    enabled: !!productoId && enabled,
+    queryKey: [...productosKeys.all, 'lotes', productoId || 'todos', 'historial', productoId ? '' : normalizedNumero.toLocaleUpperCase('es-AR')] as const,
+    queryFn: () => productoId ? getHistorialLotes(productoId) : searchHistorialLotes(normalizedNumero),
+    enabled: productoId ? !!productoId && enabled : enabled && normalizedNumero.length >= 2,
+  })
+}
+
+export function useArchiveLote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ productoId, loteId, idempotencyKey }: { productoId: string; loteId: string; idempotencyKey: string }) =>
+      aleBetApi.productos.stock.lotes.archivar(productoId, loteId, { idempotencyKey }),
+    onSuccess: async (_, variables) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: [...productosKeys.all, 'lotes', variables.productoId, 'historial'] }),
+        qc.invalidateQueries({ queryKey: [...productosKeys.all, 'admin-stock', variables.productoId] }),
+        qc.invalidateQueries({ queryKey: productosKeys.list() }),
+        qc.invalidateQueries({ queryKey: stockKeys.all }),
+        qc.invalidateQueries({ queryKey: dashboardKeys.all }),
+      ])
+    },
   })
 }
 

@@ -16,6 +16,9 @@ const { mockDb } = vi.hoisted(() => ({
       count: vi.fn(),
       findMany: vi.fn(),
     },
+    movimientoStock: {
+      findMany: vi.fn(),
+    },
     platformUser: {
       findMany: vi.fn(),
     },
@@ -139,6 +142,7 @@ async function createTestApp(): Promise<Express> {
 describe('Ale-Bet Dashboard', () => {
   beforeEach(() => {
     process.env.PLATFORM_JWT_SECRET = JWT_SECRET
+    mockDb.movimientoStock.findMany.mockResolvedValue([])
   })
 
   describe('GET /api/ale-bet/dashboard', () => {
@@ -157,7 +161,7 @@ describe('Ale-Bet Dashboard', () => {
 
       expect(mockDb.pedido.count).toHaveBeenCalledWith({ where: automationDocumentTrayWhere() })
       expect(mockDb.pedido.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: {},
+        where: { auditorias: { none: { accion: 'PEDIDO_ANULADO_POR_CARGA_ERRONEA' } } },
         take: 10,
         orderBy: { createdAt: 'desc' },
       }))
@@ -175,7 +179,7 @@ describe('Ale-Bet Dashboard', () => {
       await request(app).get('/api/ale-bet/dashboard').set('Authorization', `Bearer ${token}`).expect(200)
 
       expect(mockDb.pedido.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { vendedorId: 'vendor-1' },
+        where: { vendedorId: 'vendor-1', auditorias: { none: { accion: 'PEDIDO_ANULADO_POR_CARGA_ERRONEA' } } },
       }))
     })
 
@@ -220,6 +224,9 @@ describe('Ale-Bet Dashboard', () => {
         .expect(200)
 
       expect(res.body.stockCritico).toBe(1) // Only prod-2 is critical
+      expect(res.body.productosCriticos).toEqual([
+        { id: 'prod-2', nombre: 'Producto B', stockActual: 15, stockMinimo: 100 },
+      ])
       expect(res.body.pedidosHoy).toBe(3)
       expect(res.body.pendientesRemito).toBe(3)
       expect(res.body.enArmado).toBe(0)
@@ -228,6 +235,27 @@ describe('Ale-Bet Dashboard', () => {
       expect(res.body.pedidosRecientes[0].vendedorNombre).toBe('Vendedor A')
       expect(res.body.pedidosRecientes[0].armadorNombre).toBeNull()
       expect(res.body.pedidosRecientes[0].cantidadItems).toBe(2)
+    })
+
+    it('includes recent stock movements with the product name required for traceability', async () => {
+      mockDb.producto.findMany
+        .mockResolvedValueOnce([{ id: 'prod-1', nombre: 'Energizante 100 ML', stockMinimo: null, lotes: [] }])
+        .mockResolvedValueOnce([{ id: 'prod-1', nombre: 'Energizante 100 ML' }])
+      mockDb.pedido.count.mockResolvedValue(0)
+      mockDb.pedido.findMany.mockResolvedValue([])
+      mockDb.platformUser.findMany.mockResolvedValue([])
+      mockDb.movimientoStock.findMany.mockResolvedValue([{
+        id: 'mov-1', productoId: 'prod-1', cantidad: -1300, tipo: 'SALIDA_PEDIDO',
+        referencia: 'P-001', createdAt: new Date('2026-10-20T12:00:00.000Z'),
+      }])
+
+      const app = await createTestApp()
+      const res = await request(app).get('/api/ale-bet/dashboard').set('Authorization', `Bearer ${signToken()}`).expect(200)
+
+      expect(mockDb.movimientoStock.findMany).toHaveBeenCalledWith({ take: 10, orderBy: { createdAt: 'desc' } })
+      expect(res.body.movimientosRecientes).toEqual([expect.objectContaining({
+        id: 'mov-1', productoNombre: 'Energizante 100 ML', tipo: 'SALIDA_PEDIDO', cantidad: -1300, referencia: 'P-001',
+      })])
     })
 
     it('uses total physical stock and treats equality as critical', async () => {

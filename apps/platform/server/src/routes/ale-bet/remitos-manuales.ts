@@ -1,3 +1,4 @@
+import { assertNewClienteUnique, DuplicateCliente, duplicateClienteError } from './cliente-identity'
 import crypto from 'crypto'
 import { Router, type Response } from 'express'
 import { z } from 'zod'
@@ -71,7 +72,8 @@ function respondError(error: unknown, res: Response): void {
   if (error instanceof NotFoundError) { res.status(404).json({ error: error.message }); return }
   if (error instanceof ForbiddenError) { res.status(403).json({ error: error.message }); return }
   if (error instanceof ConflictError || error instanceof StockConflictError || error instanceof RemitoConfigurationConflict) { res.status(409).json({ error: error.message }); return }
-  throw error
+  console.error('[remitos-manuales] error no controlado', error)
+  res.status(500).json({ error: 'No se pudo procesar el remito manual' })
 }
 
 router.get('/', requirePermission('ale-bet', 'pedidos.read'), async (_req, res) => {
@@ -100,6 +102,10 @@ router.post('/', requirePermission('ale-bet', 'remitos.create'), async (req, res
         const defaultTransport = await tx.transportista.findFirst({ where: { id: defaultTransportId, activo: true }, select: { id: true } })
         if (!defaultTransport) throw new ConflictError('El transportista predeterminado no está disponible')
       }
+      await assertNewClienteUnique(tx, parsed.data.clienteNuevo).catch((error: unknown) => {
+        if (error instanceof DuplicateCliente) throw new ConflictError(duplicateClienteError(error.cliente).error)
+        throw error
+      })
       cliente = await tx.cliente.create({ data: { ...parsed.data.clienteNuevo, estado: 'VALIDADO' } })
     } else {
       cliente = await tx.cliente.findUnique({ where: { id: parsed.data.clienteId } })
@@ -114,6 +120,11 @@ router.post('/', requirePermission('ale-bet', 'remitos.create'), async (req, res
       ? { nombre: 'ENTREGA DIRECTA AL CLIENTE', direccion: directAddress }
       : undefined)
     if (!transporte) throw new ConflictError('Seleccioná un transporte o cargá el domicilio del cliente para entrega directa')
+
+    // A one-off direct delivery address belongs to this document snapshot only.
+    const clienteSnapshot = parsed.data.transporteOcasional?.nombre === 'ENTREGA DIRECTA AL CLIENTE' && !directAddress
+      ? { ...cliente, direccion: parsed.data.transporteOcasional.direccion }
+      : cliente
 
     const pedido = await tx.pedido.create({
       data: {
@@ -134,7 +145,7 @@ router.post('/', requirePermission('ale-bet', 'remitos.create'), async (req, res
         transportistaId: transportista?.id,
         transporteNombre: transporte.nombre,
         transporteDireccion: transporte.direccion,
-        clienteSnapshot: asJson(cliente),
+        clienteSnapshot: asJson(clienteSnapshot),
         transporteSnapshot: asJson(transporte),
         itemsSnapshot: asJson(pedido.items.map((item) => ({ productoId: item.productoId, nombre: item.producto.nombre, cantidad: item.cantidad }))),
         caiSnapshot: asJson(documentNumber.caiSnapshot),
@@ -149,7 +160,13 @@ router.post('/', requirePermission('ale-bet', 'remitos.create'), async (req, res
         nuevo: asJson({ remitoId: remito.id, numero: remito.numero, items }),
       },
     })
-    return { pedido: { ...pedido, remitos: [remito] }, remito }
+    // The creation screen only needs these identifiers to download the PDF and
+    // open the detail. Persisting a narrow DTO keeps the idempotency response
+    // fully JSON-safe even when an ORM relation object contains a cycle.
+    return {
+      pedido: { id: pedido.id },
+      remito: { id: remito.id, numero: remito.numero },
+    }
   }
 
   try {

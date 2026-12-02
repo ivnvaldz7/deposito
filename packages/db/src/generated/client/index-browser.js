@@ -197,6 +197,7 @@ exports.Prisma.ProductoScalarFieldEnum = {
   id: 'id',
   nombre: 'nombre',
   sku: 'sku',
+  prefijoLote: 'prefijoLote',
   stockMinimo: 'stockMinimo',
   unidadesPorCaja: 'unidadesPorCaja',
   activo: 'activo',
@@ -569,6 +570,83 @@ exports.Prisma.ZeroxMovimientoScalarFieldEnum = {
   observacion: 'observacion'
 };
 
+exports.Prisma.PedidoProveedorEstucheScalarFieldEnum = {
+  id: 'id',
+  claveOperacion: 'claveOperacion',
+  solicitudHash: 'solicitudHash',
+  referencia: 'referencia',
+  fechaPedido: 'fechaPedido',
+  observacion: 'observacion',
+  usuarioId: 'usuarioId',
+  createdAt: 'createdAt',
+  completadoAt: 'completadoAt'
+};
+
+exports.Prisma.PedidoProveedorEstucheItemScalarFieldEnum = {
+  id: 'id',
+  pedidoId: 'pedidoId',
+  productoId: 'productoId',
+  nombreProducto: 'nombreProducto',
+  mercado: 'mercado',
+  cantidad: 'cantidad',
+  cantidadRecibida: 'cantidadRecibida'
+};
+
+exports.Prisma.EntregaProveedorEstucheScalarFieldEnum = {
+  id: 'id',
+  claveOperacion: 'claveOperacion',
+  solicitudHash: 'solicitudHash',
+  itemId: 'itemId',
+  cantidad: 'cantidad',
+  fechaEntrega: 'fechaEntrega',
+  registradoAt: 'registradoAt',
+  usuarioId: 'usuarioId',
+  observacion: 'observacion'
+};
+
+exports.Prisma.PedidoReposicionZeroxScalarFieldEnum = {
+  id: 'id',
+  claveOperacion: 'claveOperacion',
+  solicitudHash: 'solicitudHash',
+  referencia: 'referencia',
+  fechaPedido: 'fechaPedido',
+  observacion: 'observacion',
+  usuarioId: 'usuarioId',
+  createdAt: 'createdAt',
+  completadaAt: 'completadaAt',
+  canceladaAt: 'canceladaAt',
+  motivoCancelacion: 'motivoCancelacion',
+  claveCancelacion: 'claveCancelacion',
+  hashCancelacion: 'hashCancelacion',
+  canceladaPorId: 'canceladaPorId'
+};
+
+exports.Prisma.PedidoReposicionZeroxItemScalarFieldEnum = {
+  id: 'id',
+  pedidoId: 'pedidoId',
+  productoId: 'productoId',
+  nombreProducto: 'nombreProducto',
+  categoria: 'categoria',
+  cantidadSolicitada: 'cantidadSolicitada',
+  cantidadDespachada: 'cantidadDespachada',
+  cantidadRecibida: 'cantidadRecibida'
+};
+
+exports.Prisma.EventoReposicionZeroxScalarFieldEnum = {
+  id: 'id',
+  claveOperacion: 'claveOperacion',
+  solicitudHash: 'solicitudHash',
+  itemId: 'itemId',
+  tipo: 'tipo',
+  cantidad: 'cantidad',
+  fecha: 'fecha',
+  registradoAt: 'registradoAt',
+  usuarioId: 'usuarioId',
+  observacion: 'observacion',
+  zeroxMovimientoId: 'zeroxMovimientoId',
+  actaItemId: 'actaItemId'
+};
+
 exports.Prisma.OrdenProduccionScalarFieldEnum = {
   id: 'id',
   solicitanteId: 'solicitanteId',
@@ -608,6 +686,78 @@ exports.Prisma.DepositoProductoScalarFieldEnum = {
   mercado: 'mercado',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
+};
+
+exports.Prisma.CajaEmbalajeScalarFieldEnum = {
+  id: 'id',
+  codigo: 'codigo',
+  nombre: 'nombre',
+  productoFinalId: 'productoFinalId',
+  frascosPorCaja: 'frascosPorCaja',
+  activo: 'activo',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.InventarioCajaEmbalajeScalarFieldEnum = {
+  id: 'id',
+  cajaId: 'cajaId',
+  cantidad: 'cantidad',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.MovimientoCajaEmbalajeScalarFieldEnum = {
+  id: 'id',
+  claveOperacion: 'claveOperacion',
+  cajaId: 'cajaId',
+  tipo: 'tipo',
+  cantidad: 'cantidad',
+  delta: 'delta',
+  saldoResultante: 'saldoResultante',
+  referenciaId: 'referenciaId',
+  motivo: 'motivo',
+  usuarioId: 'usuarioId',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.ConfiguracionAcondicionamientoScalarFieldEnum = {
+  id: 'id',
+  productoFinalId: 'productoFinalId',
+  nombre: 'nombre',
+  unidadesPorLote: 'unidadesPorLote',
+  frascoInventarioId: 'frascoInventarioId',
+  etiquetaInventarioId: 'etiquetaInventarioId',
+  estucheInventarioId: 'estucheInventarioId',
+  cajaId: 'cajaId',
+  activo: 'activo',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.OrdenProduccionMultiScalarFieldEnum = {
+  id: 'id',
+  productoFinalId: 'productoFinalId',
+  configuracionId: 'configuracionId',
+  modo: 'modo',
+  cantidadLotes: 'cantidadLotes',
+  estado: 'estado',
+  solicitadaPorId: 'solicitadaPorId',
+  confirmadaPorId: 'confirmadaPorId',
+  confirmedAt: 'confirmedAt',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.OrdenProduccionMultiItemScalarFieldEnum = {
+  id: 'id',
+  ordenId: 'ordenId',
+  tipo: 'tipo',
+  inventarioId: 'inventarioId',
+  productoNombre: 'productoNombre',
+  cantidadCalculada: 'cantidadCalculada',
+  cantidadFinal: 'cantidadFinal',
+  motivoAjuste: 'motivoAjuste',
+  ajustadaPorId: 'ajustadaPorId',
+  ajustadaAt: 'ajustadaAt'
 };
 
 exports.Prisma.SecuenciaCodigoEstucheScalarFieldEnum = {
@@ -870,6 +1020,16 @@ exports.OrigenProductoCatalogo = exports.$Enums.OrigenProductoCatalogo = {
   MIGRACION: 'MIGRACION'
 };
 
+exports.ModoOrdenMulti = exports.$Enums.ModoOrdenMulti = {
+  POR_LOTE: 'POR_LOTE',
+  MANUAL: 'MANUAL'
+};
+
+exports.EstadoOrdenMulti = exports.$Enums.EstadoOrdenMulti = {
+  solicitada: 'solicitada',
+  confirmada: 'confirmada'
+};
+
 exports.EstadoPartida = exports.$Enums.EstadoPartida = {
   SOLICITADO: 'SOLICITADO',
   CONFIRMADO: 'CONFIRMADO',
@@ -913,8 +1073,20 @@ exports.Prisma.ModelName = {
   Movimiento: 'Movimiento',
   InsumoPendiente: 'InsumoPendiente',
   ZeroxMovimiento: 'ZeroxMovimiento',
+  PedidoProveedorEstuche: 'PedidoProveedorEstuche',
+  PedidoProveedorEstucheItem: 'PedidoProveedorEstucheItem',
+  EntregaProveedorEstuche: 'EntregaProveedorEstuche',
+  PedidoReposicionZerox: 'PedidoReposicionZerox',
+  PedidoReposicionZeroxItem: 'PedidoReposicionZeroxItem',
+  EventoReposicionZerox: 'EventoReposicionZerox',
   OrdenProduccion: 'OrdenProduccion',
   DepositoProducto: 'DepositoProducto',
+  CajaEmbalaje: 'CajaEmbalaje',
+  InventarioCajaEmbalaje: 'InventarioCajaEmbalaje',
+  MovimientoCajaEmbalaje: 'MovimientoCajaEmbalaje',
+  ConfiguracionAcondicionamiento: 'ConfiguracionAcondicionamiento',
+  OrdenProduccionMulti: 'OrdenProduccionMulti',
+  OrdenProduccionMultiItem: 'OrdenProduccionMultiItem',
   SecuenciaCodigoEstuche: 'SecuenciaCodigoEstuche',
   SecuenciaCodigoEtiqueta: 'SecuenciaCodigoEtiqueta',
   SecuenciaCodigoFrasco: 'SecuenciaCodigoFrasco',

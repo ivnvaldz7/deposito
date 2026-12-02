@@ -56,7 +56,7 @@ describe('stock projection snapshot repository', () => {
 
     expect(await buildCurrentStockProjectionSnapshot(prisma)).toEqual({
       productoTerminado: [expect.objectContaining({ producto: 'Producto X 500 ML', lote: 'B', total: 0, vencimiento: 'SIN VTO' })],
-      sinAcondicionar: [expect.objectContaining({ producto: 'Producto X 500 ML', lote: 'B', total: 0, vencimiento: 'SIN VTO' })],
+      sinAcondicionar: [],
     })
   })
 })

@@ -50,7 +50,7 @@ describe('buildStockProjectionSnapshot', () => {
     ])
 
     expect(buildStockProjectionSnapshot(input, at).productoTerminado).toEqual([
-      expect.objectContaining({ producto: 'PRODUCTO 100 ML', lote: 'L1', vencimiento: '17/4/2027', total: 3 }),
+      expect.objectContaining({ producto: 'PRODUCTO 100 ML', lote: 'L1', vencimiento: '04/27', total: 3 }),
     ])
     expect(buildStockProjectionSnapshot(input, at).productoTerminado[0]?.actualizadoEn).toContain('5/10/26')
   })
@@ -69,6 +69,23 @@ describe('buildStockProjectionSnapshot', () => {
       productoTerminado: [{ producto: 'CETRI 500 ML', lote: 'X', total: 198 }],
       sinAcondicionar: [{ producto: 'CETRI 500 ML', lote: 'X', total: 40 }],
     })
+  })
+
+  it('omits zero stock only from ACONDICIONADO while retaining DEPÓSITO policy', () => {
+    const input = source([
+      product('p1', 'SIN SALDO 100 ML', [lot('l1', 'L1', '2026-01-01')]),
+      product('p2', 'CON SALDO 100 ML', [lot('l2', 'L2', '2026-01-01', [
+        { ubicacionId: ACONDICIONADO.id, cantidad: 12 },
+      ])]),
+    ])
+    const snapshot = buildStockProjectionSnapshot(input)
+    expect(snapshot.productoTerminado).toEqual([
+      { producto: 'CON SALDO 100 ML', lote: 'L2', total: 0 },
+      { producto: 'SIN SALDO 100 ML', lote: 'L1', total: 0 },
+    ])
+    expect(snapshot.sinAcondicionar).toEqual([
+      { producto: 'CON SALDO 100 ML', lote: 'L2', total: 12 },
+    ])
   })
 
   it.each([

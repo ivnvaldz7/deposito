@@ -27,20 +27,52 @@ try {
     if (-not $document.Open($TemplatePath)) { throw 'No se pudo abrir la plantilla de cuarentena.' }
     if (-not $document.SetPrinter($PrinterName, $true)) { throw "No se pudo seleccionar la impresora '$PrinterName'." }
 
-    # La plantilla conserva producto, lote y fecha como un único objeto de texto.
-    # Al cambiar su contenido completo mantenemos sus posiciones y evitamos que
-    # P-touch Editor abra el diseño durante cada impresión.
-    $field = $document.GetObject('DATOS_CUARENTENA')
-    if ($null -eq $field) { throw "La plantilla no contiene el campo requerido 'DATOS_CUARENTENA'." }
+    $tipoProducto = 'MATERIA PRIMA'
+    $productoSinCategoria = $Producto
+    if ($Producto -match '^\s*(ESTUCHE|ETIQUETA):\s*(.+)$') {
+        $tipoProducto = $Matches[1]
+        $productoSinCategoria = $Matches[2]
+    }
 
-    $labelText = "MATERIA PRIMA`r`n$Producto`r`nLOTE`r`n$Lote`r`nFECHA`r`n$Fecha"
-    $field.GetType().InvokeMember(
-        'Text',
-        [System.Reflection.BindingFlags]::SetProperty,
-        $null,
-        $field,
-        @($labelText)
-    )
+    $fields = @{
+        MATERIA_PRIMA_CUARENTENA = $tipoProducto
+        LOTE_TITULO_CUARENTENA = 'LOTE'
+        LOTE_CUARENTENA = $Lote
+        FECHA_TITULO_CUARENTENA = 'FECHA'
+        FECHA_CUARENTENA = $Fecha
+    }
+
+    foreach ($fieldName in $fields.Keys) {
+        $field = $document.GetObject($fieldName)
+        if ($null -eq $field) { throw "La plantilla no contiene el campo requerido '$fieldName'." }
+
+        $field.GetType().InvokeMember(
+            'Text',
+            [System.Reflection.BindingFlags]::SetProperty,
+            $null,
+            $field,
+            @($fields[$fieldName])
+        )
+    }
+
+$productLines = @($productoSinCategoria -split "`r?`n")
+    for ($lineIndex = 1; $lineIndex -le 5; $lineIndex++) {
+        $fieldName = "PRODUCTO_CUARENTENA_$lineIndex"
+        $field = $document.GetObject($fieldName)
+        if ($null -eq $field) {
+            if ($lineIndex -le $productLines.Count) { throw "La plantilla no contiene espacio para la línea $lineIndex del producto." }
+            continue
+        }
+
+        $value = if ($lineIndex -le $productLines.Count) { $productLines[$lineIndex - 1] } else { '' }
+        $field.GetType().InvokeMember(
+            'Text',
+            [System.Reflection.BindingFlags]::SetProperty,
+            $null,
+            $field,
+            @($value)
+        )
+    }
 
     if ($PreviewPath) {
         $previewDirectory = Split-Path -Parent $PreviewPath

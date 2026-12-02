@@ -1,6 +1,7 @@
 import { renderWithQueryClient as render } from '@/test-utils'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { aleBetApi } from '../../lib/api'
 import HistorialPage from '../HistorialPage'
@@ -40,17 +41,33 @@ describe('HistorialPage', () => {
     await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument())
   })
 
-  it('renders history list with filters', async () => {
+  it('renders the simplified history table without the obsolete state filter', async () => {
     vi.mocked(aleBetApi.clientes.list).mockResolvedValue(createClienteList())
     vi.mocked(aleBetApi.historial.list).mockResolvedValue(createHistorialPedidoList())
     render(<MemoryRouter><HistorialPage /></MemoryRouter>)
-    await waitFor(() => {
-      expect(screen.getByText('Historial')).toBeInTheDocument()
-    })
-    // NOTE: Skipping table data assertions because the production component has a
-    // `timeStyle` bug in toLocaleDateString that crashes table rendering.
-    // See HistorialPage.tsx line 186.
-    // Once fixed, add assertions for: P-001, P-002, COMPLETADO, CANCELADO
+    await waitFor(() => expect(screen.getByText('P-001')).toBeInTheDocument())
+    expect(screen.getByText('P-001')).toBeInTheDocument()
+    expect(screen.getAllByText('Administrador')).toHaveLength(2)
+    expect(screen.getByRole('columnheader', { name: 'Usuario' })).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Vendedor' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Armador' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Items' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Estado')).not.toBeInTheDocument()
+  })
+
+  it('opens the order detail with the products and quantities when a row is selected', async () => {
+    const user = userEvent.setup()
+    vi.mocked(aleBetApi.clientes.list).mockResolvedValue(createClienteList())
+    vi.mocked(aleBetApi.historial.list).mockResolvedValue(createHistorialPedidoList())
+    render(<MemoryRouter><HistorialPage /></MemoryRouter>)
+
+    await user.click(await screen.findByText('P-001'))
+
+    expect(screen.getByRole('dialog', { name: 'P-001' })).toBeInTheDocument()
+    expect(screen.getByText('Productos del pedido')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Cantidad' })).toBeInTheDocument()
+    expect(screen.getByText('Producto A')).toBeInTheDocument()
+    expect(screen.getByText('10')).toBeInTheDocument()
   })
 
   it('shows empty state', async () => {

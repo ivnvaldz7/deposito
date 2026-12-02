@@ -51,6 +51,10 @@ export interface Lote {
 }
 
 export interface LoteHistorial extends Lote {
+  productoId?: string
+  productoNombre?: string
+  archivadoAt?: string | null
+  archivadoPor?: string | null
   movimientos: MovimientoStock[]
 }
 
@@ -153,6 +157,33 @@ export interface Pedido {
   armadorNombre?: string | null
 }
 
+/**
+ * Projection used exclusively by the operational tray. It deliberately omits
+ * the heavy detail, reservation and audit data returned by `Pedido`.
+ */
+export interface PedidoBandeja {
+  id: string
+  numero: string
+  armadorId: string | null
+  origen: PedidoOrigen
+  estado: PedidoEstado
+  cancelacionSolicitadaAt: string | null
+  stockDescontado?: boolean
+  vendedorNombre?: string
+  createdAt: string
+  updatedAt: string
+  cliente: Pick<Cliente, 'nombre' | 'direccion' | 'localidad' | 'provincia' | 'estado'>
+  items: Array<Pick<PedidoItem, 'cantidad' | 'cantidadEntregada'> & {
+    producto: Pick<PedidoItem['producto'], 'unidadesPorCaja'>
+  }>
+  remitos: Array<Pick<Remito, 'estado'>>
+}
+
+export interface PedidoBandejaPage {
+  items: PedidoBandeja[]
+  nextCursor: string | null
+}
+
 export interface Transportista {
   id: string
   nombre: string
@@ -253,8 +284,26 @@ export interface DashboardPedidoReciente {
   createdAt: string
 }
 
+export interface DashboardMovimientoReciente {
+  id: string
+  productoNombre: string
+  tipo: MovimientoStock['tipo']
+  cantidad: number
+  referencia: string | null
+  createdAt: string
+}
+
+export interface DashboardProductoCritico {
+  id: string
+  nombre: string
+  stockActual: number
+  stockMinimo: number
+}
+
 export interface DashboardOverview {
   stockCritico: number
+  /** Optional while clients roll forward ahead of the dashboard endpoint. */
+  productosCriticos?: DashboardProductoCritico[]
   pedidosHoy: number
   pendientesRemito: number
   enArmado: number
@@ -263,6 +312,7 @@ export interface DashboardOverview {
   esperandoProduccion: number
   totalProductos: number
   pedidosRecientes: DashboardPedidoReciente[]
+  movimientosRecientes: DashboardMovimientoReciente[]
 }
 
 export interface HistorialPedidoItem {
@@ -277,6 +327,7 @@ export interface HistorialPedido {
   estado: string
   createdAt: string
   clienteNombre: string
+  usuarioNombre: string
   vendedorNombre: string
   armadorNombre: string | null
   items: HistorialPedidoItem[]
@@ -413,8 +464,8 @@ export interface CrearRemitoManualInput {
 }
 
 export interface CrearRemitoManualResponse {
-  pedido: Pedido
-  remito: Remito
+  pedido: Pick<Pedido, 'id'>
+  remito: Pick<Remito, 'id' | 'numero'>
 }
 
 // ─── API calls ───────────────────────────────────────────────────────────────
@@ -470,7 +521,7 @@ export const aleBetApi = {
       list: (id: string) => apiClient.get<Lote[]>(`${BASE}/productos/${id}/lotes`),
       create: (id: string, data: { numero?: string; cajas: number; sueltos: number; fechaProduccion: string }) =>
         apiClient.post<Lote>(`${BASE}/productos/${id}/lotes`, data),
-      update: (id: string, loteId: string, data: { cajas?: number; sueltos?: number; activo?: boolean; fechaVencimiento?: string | null }) =>
+      update: (id: string, loteId: string, data: { cajas?: number; sueltos?: number; fechaVencimiento?: string | null }) =>
         apiClient.put<Lote>(`${BASE}/productos/${id}/lotes/${loteId}`, data),
     },
     stock: {
@@ -488,13 +539,15 @@ export const aleBetApi = {
           apiClient.patch<{ loteId: string; ubicacionId: string; anterior: number; nuevo: number; delta: number; movimientoId: string | null }>(`${BASE}/productos/${id}/stock/lotes/${loteId}/ajuste`, data, undefined, mutationOptions(options)),
         ingreso: (id: string, loteId: string, data: { ubicacionId: string; cantidad: number; motivo?: string; fechaEfectiva?: string }, options?: MutationOptions) =>
           apiClient.patch<{ loteId: string; ubicacionId: string; anterior: number; nuevo: number; delta: number; movimientoId: string | null }>(`${BASE}/productos/${id}/stock/lotes/${loteId}/ingreso`, data, undefined, mutationOptions(options)),
+        archivar: (id: string, loteId: string, options: MutationOptions) =>
+          apiClient.patch<{ loteId: string; numero: string; archivadoAt: string; archivadoPorId: string }>(`${BASE}/productos/${id}/stock/lotes/${loteId}/archivar`, {}, undefined, mutationOptions(options)),
       },
     },
   },
 
   // Clientes
   clientes: {
-    list: () => apiClient.get<Cliente[]>(`${BASE}/clientes`),
+    list: (incluirInactivos = false) => apiClient.get<Cliente[]>(`${BASE}/clientes${incluirInactivos ? '?incluirInactivos=true' : ''}`),
     create: (data: { nombre: string; contacto?: string; referencia?: string; direccion?: string; localidad?: string; provincia?: string; cuit?: string; condicionIva?: string; condicionVenta?: string; transportistaPredeterminadoId?: string | null; activo?: boolean }, options?: MutationOptions) =>
       apiClient.post<Cliente>(`${BASE}/clientes`, data, undefined, mutationOptions(options)),
     update: (id: string, data: ClienteUpdateInput, options?: MutationOptions) =>
@@ -511,6 +564,14 @@ export const aleBetApi = {
       const qs = searchParams.toString()
       return apiClient.get<Pedido[]>(`${BASE}/pedidos${qs ? `?${qs}` : ''}`)
     },
+    bandeja: (params?: { bandeja?: 'FACTURACION'; cursor?: string; limit?: number }) => {
+      const searchParams = new URLSearchParams()
+      if (params?.bandeja) searchParams.set('bandeja', params.bandeja)
+      if (params?.cursor) searchParams.set('cursor', params.cursor)
+      if (params?.limit) searchParams.set('limit', String(params.limit))
+      const qs = searchParams.toString()
+      return apiClient.get<PedidoBandejaPage>(`${BASE}/pedidos/bandeja${qs ? `?${qs}` : ''}`)
+    },
     get: (id: string) => apiClient.get<Pedido>(`${BASE}/pedidos/${id}`),
     create: (data: CreatePedidoInput, options?: MutationOptions) =>
       apiClient.post<Pedido>(`${BASE}/pedidos`, data, undefined, mutationOptions(options)),
@@ -518,6 +579,8 @@ export const aleBetApi = {
       apiClient.patch<Pedido>(`${BASE}/pedidos/${id}`, data, undefined, mutationOptions(options)),
     ampliar: (id: string, data: { expectedVersion: number; items: PedidoItemInput[] }, options?: MutationOptions) =>
       apiClient.post<Pedido>(`${BASE}/pedidos/${id}/ampliaciones`, data, undefined, mutationOptions(options)),
+    ajustar: (id: string, data: { expectedVersion: number; items: Array<{ productoId: string; cantidad: number }>; motivo?: string }, options?: MutationOptions) =>
+      apiClient.post<Pedido>(`${BASE}/pedidos/${id}/ajustes`, data, undefined, mutationOptions(options)),
     disponibilidadStock: (id: string) => apiClient.get<PedidoDisponibilidadStock>(`${BASE}/pedidos/${id}/disponibilidad-stock`),
     aprobar: (id: string, data: { expectedVersion: number; fingerprint: string; transferencias: PedidoDisponibilidadStock['transferencias']; selecciones: PedidoDisponibilidadStock['allocations'] }, options?: MutationOptions) =>
       apiClient.put<Pedido>(`${BASE}/pedidos/${id}/aprobar`, data, undefined, mutationOptions(options)),
@@ -572,6 +635,9 @@ export const aleBetApi = {
     disponibilidadDescuento: (pedidoId: string, remitoId: string) => apiClient.get<PedidoDisponibilidadStock>(`${BASE}/pedidos/${pedidoId}/remitos/${remitoId}/disponibilidad-stock`),
     aprobarDescuento: (pedidoId: string, remitoId: string, data: { expectedVersion: number; selecciones: PedidoDisponibilidadStock['allocations']; transferencias: PedidoDisponibilidadStock['transferencias'] }, options?: MutationOptions) =>
       apiClient.post<Pedido>(`${BASE}/pedidos/${pedidoId}/remitos/${remitoId}/aprobar-descuento`, data, undefined, mutationOptions(options)),
+    disponibilidadFaltantes: (pedidoId: string) => apiClient.get<PedidoDisponibilidadStock>(`${BASE}/pedidos/${pedidoId}/faltantes-disponibilidad`),
+    completarFaltantes: (pedidoId: string, data: { expectedVersion: number; fingerprint: string; selecciones: PedidoDisponibilidadStock['allocations']; transferencias: PedidoDisponibilidadStock['transferencias'] }, options?: MutationOptions) =>
+      apiClient.post<Pedido>(`${BASE}/pedidos/${pedidoId}/completar-faltantes`, data, undefined, mutationOptions(options)),
     configuracion: () => apiClient.get<RemitoConfiguration>(`${BASE}/remitos/configuracion`),
     actualizarConfiguracion: (data: { proximoCorrelativo?: number; cai?: string; caiVencimiento?: string }) =>
       apiClient.put<RemitoConfiguration>(`${BASE}/remitos/configuracion`, data),
@@ -596,17 +662,24 @@ export const aleBetApi = {
 
   // Historial (legacy)
   historial: {
-    list: (params?: { desde?: string; hasta?: string; estado?: string; clienteId?: string; vendedorId?: string }) => {
+    list: (params?: { desde?: string; hasta?: string; clienteId?: string; vendedorId?: string }) => {
       const searchParams = new URLSearchParams()
       if (params?.desde) searchParams.set('desde', params.desde)
       if (params?.hasta) searchParams.set('hasta', params.hasta)
-      if (params?.estado) searchParams.set('estado', params.estado)
       if (params?.clienteId) searchParams.set('clienteId', params.clienteId)
       if (params?.vendedorId) searchParams.set('vendedorId', params.vendedorId)
       const qs = searchParams.toString()
       return apiClient.get<HistorialPedido[]>(`${BASE}/historial${qs ? `?${qs}` : ''}`)
     },
-    exportDownload: () => apiClient.getBlob(`${BASE}/historial/export`),
+    exportDownload: (params?: { desde?: string; hasta?: string; clienteId?: string; vendedorId?: string }) => {
+      const searchParams = new URLSearchParams()
+      if (params?.desde) searchParams.set('desde', params.desde)
+      if (params?.hasta) searchParams.set('hasta', params.hasta)
+      if (params?.clienteId) searchParams.set('clienteId', params.clienteId)
+      if (params?.vendedorId) searchParams.set('vendedorId', params.vendedorId)
+      const qs = searchParams.toString()
+      return apiClient.getBlob(`${BASE}/historial/export${qs ? `?${qs}` : ''}`)
+    },
   },
 
   // Facturación
@@ -629,3 +702,9 @@ export const aleBetApi = {
 export async function getHistorialLotes(productoId: string): Promise<LoteHistorial[]> {
   return apiClient.get<LoteHistorial[]>(`${BASE}/productos/${productoId}/lotes/historial`)
 }
+
+export async function searchHistorialLotes(numero: string): Promise<LoteHistorial[]> {
+  const params = new URLSearchParams({ numero })
+  return apiClient.get<LoteHistorial[]>(`${BASE}/productos/lotes/historial?${params}`)
+}
+

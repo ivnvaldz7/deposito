@@ -1,5 +1,4 @@
 ```yaml
-schema: gentle-ai.verify-result/v1
 evidence_revision: sha256:0F43A2D9D4AF8B2750BA361D9B697FC6A87C8A5279EDF352EF683DE15005C888
 verdict: pass-with-warnings
 blockers: 0

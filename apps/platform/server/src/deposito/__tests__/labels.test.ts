@@ -37,7 +37,7 @@ describe('POST /api/deposito/labels/cuarentena', () => {
     const response = await request(app).post('/api/deposito/labels/cuarentena').send({ itemId: item.id, copias: 2 })
 
     expect(response.status).toBe(200)
-    expect(mocks.printCuarentenaLabel).toHaveBeenCalledWith({ producto: item.productoNombre, lote: item.lote, fechaIngreso: '02/10/2026', copias: 2 })
+    expect(mocks.printCuarentenaLabel).toHaveBeenCalledWith({ producto: `MATERIA PRIMA: ${item.productoNombre}`, lote: item.lote, fechaIngreso: '02/10/2026', copias: 2 })
   })
 
   it.each(['estuche', 'etiqueta', 'frasco', 'material_empaque'])('prints labels for %s ingress items', async (categoria) => {
@@ -46,6 +46,7 @@ describe('POST /api/deposito/labels/cuarentena', () => {
     const response = await request(app).post('/api/deposito/labels/cuarentena').send({ itemId: item.id, copias: 1 })
 
     expect(response.status).toBe(200)
-    expect(mocks.printCuarentenaLabel).toHaveBeenCalledWith(expect.objectContaining({ producto: item.productoNombre, lote: item.lote, copias: 1 }))
+    const typeLabel: Record<string, string> = { droga: 'MATERIA PRIMA', estuche: 'ESTUCHE', etiqueta: 'ETIQUETA', frasco: 'FRASCO', material_empaque: 'MATERIAL DE EMPAQUE' }
+    expect(mocks.printCuarentenaLabel).toHaveBeenCalledWith(expect.objectContaining({ producto: `${typeLabel[categoria]}: ${item.productoNombre}`, lote: item.lote, copias: 1 }))
   })
 })

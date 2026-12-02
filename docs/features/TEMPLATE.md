@@ -1,6 +1,6 @@
 # Feature: <nombre>
 
-> Antes de trabajar esta funcionalidad, leer este documento, `.agents/current.md` y la guía del rol aplicable.
+> Antes de trabajar esta funcionalidad, leer este documento, `.agents/current.md` y los contratos reales del código.
 
 ## Alcance
 

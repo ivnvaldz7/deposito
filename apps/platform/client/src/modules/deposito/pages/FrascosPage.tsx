@@ -4,10 +4,10 @@ import { useProductFocus } from '../hooks/use-product-focus'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Plus, Pencil, Search, Trash2 } from 'lucide-react'
+import { Pencil, Search, Trash2 } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { ApiError } from '../lib/api'
-import { useFrascos, useCreateFrasco, useUpdateFrasco, useDeleteFrasco } from '../queries/use-frascos'
+import { useFrascos, useUpdateFrasco, useDeleteFrasco } from '../queries/use-frascos'
 import { toast } from '../lib/toast'
 import { fetchCatalogoProductos } from '../lib/catalogo-productos'
 import { InlineNumberEditor } from '../components/inventory-shared/inline-number-editor'
@@ -52,70 +52,6 @@ function sortFrascos(list: Frasco[]): Frasco[] {
 
 function normalizeProducto(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toUpperCase()
-}
-
-const agregarSchema = z.object({
-  articulo: z.string().min(2, 'Mínimo 2 caracteres').max(150),
-  unidadesPorCaja: z.string().min(1, 'Requerido').refine((v) => Number.isInteger(Number(v)) && Number(v) > 0, 'Debe ser entero positivo'),
-  cantidadCajas: z.string().min(1, 'Requerido').refine((v) => Number.isInteger(Number(v)) && Number(v) >= 0, 'Debe ser entero positivo o cero'),
-})
-
-type AgregarFormData = z.infer<typeof agregarSchema>
-
-function AgregarFrascoModal({ open, onOpenChange }: { open: boolean; onOpenChange: (next: boolean) => void }) {
-  const [serverError, setServerError] = useState<string | null>(null)
-  const createMutation = useCreateFrasco()
-  const { register, handleSubmit, control, reset, formState: { errors } } = useForm<AgregarFormData>({
-    resolver: zodResolver(agregarSchema),
-    defaultValues: { articulo: '', unidadesPorCaja: '', cantidadCajas: '' },
-  })
-  const unidades = Number(useWatch({ control, name: 'unidadesPorCaja' })) || 0
-  const cajas = Number(useWatch({ control, name: 'cantidadCajas' })) || 0
-  const totalPreview = unidades * cajas
-
-  async function onSubmit(data: AgregarFormData) {
-    setServerError(null)
-    try {
-      const frasco = await createMutation.mutateAsync({ articulo: data.articulo, unidadesPorCaja: Number(data.unidadesPorCaja), cantidadCajas: Number(data.cantidadCajas), unidadesSueltas: 0 })
-      if (getStockStatus(frasco.total, frasco.stockMinimo) === 'bajo') toast.warning(`"${frasco.articulo}" quedó con stock bajo (${frasco.total} unidades).`)
-      else toast.success(`Frasco "${frasco.articulo}" agregado.`)
-      reset(); onOpenChange(false)
-    } catch (err) { setServerError(err instanceof ApiError ? err.message : 'Error al guardar') }
-  }
-  function handleOpenChange(next: boolean) { if (!next) { reset(); setServerError(null) }; onOpenChange(next) }
-
-  return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>Agregar frasco</DialogTitle><DialogDescription>Registrá cajas completas. El total se calcula automáticamente.</DialogDescription></DialogHeader>
-        <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
-          <div className="space-y-1">
-            <label htmlFor="agregar-frasco-articulo" className="font-body text-on-surface-variant text-xs uppercase tracking-widest font-medium">Artículo</label>
-            <input id="agregar-frasco-articulo" {...register('articulo')} type="text" placeholder="Ej: DORADO 250 ML" className="input-field" autoFocus />
-            {errors.articulo && <p className="font-body text-error text-xs">{errors.articulo.message}</p>}
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="agregar-frasco-unidades" className="font-body text-on-surface-variant text-xs uppercase tracking-widest font-medium">Unidades / Caja</label>
-              <input id="agregar-frasco-unidades" {...register('unidadesPorCaja')} type="number" min="1" placeholder="0" className="input-field" />
-              {errors.unidadesPorCaja && <p className="font-body text-error text-xs">{errors.unidadesPorCaja.message}</p>}
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="agregar-frasco-cajas" className="font-body text-on-surface-variant text-xs uppercase tracking-widest font-medium">Cajas</label>
-              <input id="agregar-frasco-cajas" {...register('cantidadCajas')} type="number" min="0" placeholder="0" className="input-field" />
-              {errors.cantidadCajas && <p className="font-body text-error text-xs">{errors.cantidadCajas.message}</p>}
-            </div>
-          </div>
-          {totalPreview > 0 && <p className="font-body text-on-surface-variant text-xs">Total: <span className="text-on-surface font-medium tabular-nums">{totalPreview.toLocaleString()} unidades</span></p>}
-          {serverError && <div className="bg-error/10 text-error font-body text-sm px-4 py-3 rounded">{serverError}</div>}
-          <div className="flex gap-3 pt-1">
-            <button type="submit" disabled={createMutation.isPending} className="btn-primary flex-1 py-2.5 text-sm">{createMutation.isPending ? 'Guardando...' : 'Guardar'}</button>
-            <button type="button" onClick={() => handleOpenChange(false)} className="flex-1 py-2.5 text-sm font-semibold rounded text-on-surface-variant bg-surface-container-high hover:bg-surface-bright transition-colors">Cancelar</button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
 }
 
 const editarSchema = z.object({
@@ -201,7 +137,6 @@ export default function FrascosPage() {
   const [search, setSearch] = useState('')
   const [editingFrasco, setEditingFrasco] = useState<Frasco | null>(null)
   const [catalogMap, setCatalogMap] = useState<Record<string, string>>({})
-  const [agregarOpen, setAgregarOpen] = useState(false)
 
   useEffect(() => {
     fetchCatalogoProductos('frasco').then((productos) => { setCatalogMap(Object.fromEntries(productos.map((p) => [p.id, p.nombreCompleto]))) }).catch(() => {})
@@ -264,7 +199,7 @@ export default function FrascosPage() {
           active: stockBajoFiltro,
           onClick: () => setStockBajoFiltro((prev) => !prev)
         },
-      ]} hideStatsOnMobile primaryAction={canManage ? { label: 'Agregar frasco', onClick: () => setAgregarOpen(true), icon: <Plus size={16} /> } : undefined} actionSlot={<label className="relative block"><Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-primary" /><input aria-label="Buscar frasco" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar frasco..." className="input-field min-h-14 w-full rounded-xl border-primary/30 bg-surface-container-high pl-11 text-base shadow-sm transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/30 sm:min-h-11 sm:w-72 sm:pl-10" /></label>} />
+      ]} hideStatsOnMobile actionSlot={<label className="relative mb-2 block"><Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-primary" /><input aria-label="Buscar frasco" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar frasco..." className="input-field min-h-14 w-full rounded-xl border-primary/30 bg-surface-container-high pl-11 text-base shadow-sm transition-[border-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/30 sm:min-h-11 sm:w-72 sm:pl-10" /></label>} />
 
 
       {filteredFrascos.length === 0 ? <EmptyState message={productoFiltro ? 'No se encontró ese frasco en inventario.' : 'No hay frascos cargados.'} />
@@ -274,7 +209,7 @@ export default function FrascosPage() {
             <span>{filteredFrascos.length} {filteredFrascos.length === 1 ? 'resultado' : 'resultados'}</span>
             {hasApproximateMatches && <span role="status" className="text-right text-primary">Coincidencias aproximadas</span>}
           </div>
-          <InventoryDataSurface label="Inventario de frascos"><div className="hidden md:block">
+          <div className="hidden md:block"><InventoryDataSurface label="Inventario de frascos">
             <Table>
               <TableHeader><TableRow><TableHead>Artículo</TableHead><TableHead className="w-28 text-right">Unid/Caja</TableHead><TableHead className="w-24 text-right">Cajas</TableHead><TableHead className="w-32 text-right">Total uds</TableHead>{canManage && <TableHead className="w-16 text-right">Acciones</TableHead>}</TableRow></TableHeader>
               <TableBody>
@@ -289,25 +224,24 @@ export default function FrascosPage() {
                 ))}
               </TableBody>
             </Table>
-          </div></InventoryDataSurface>
-          <div className="md:hidden space-y-2">
+          </InventoryDataSurface></div>
+          <div className="space-y-3 md:hidden">
             {filteredFrascos.map((frasco, index) => (
-              <div key={`${frasco.id}-${search}`} {...focus.targetProps(frasco.id)} style={{ animationDelay: `${Math.min(index, 6) * 35}ms` }} className={`animate-fade-up bg-surface-container-low focus:outline-none rounded px-4 py-3 flex items-center justify-between gap-3 ${focus.isFocused(frasco.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}>
-                <div className="flex-1 min-w-0">
-                  <p className="font-body text-on-surface text-sm break-words">{getDisplayName(frasco)}</p>
-                  <p className="font-body text-on-surface-variant text-xs mt-0.5 tabular-nums">{frasco.unidadesPorCaja} uds/caja · {frasco.cantidadCajas} cajas · <span className="text-on-surface font-medium">{frasco.total.toLocaleString()} total</span></p>
+              <article key={frasco.id} {...focus.targetProps(frasco.id)} style={{ animationDelay: `${Math.min(index, 6) * 35}ms` }} className={`animate-fade-up rounded-xl border border-outline-variant/40 bg-surface-container-low p-4 shadow-sm focus:outline-none ${focus.isFocused(frasco.id) ? 'ring-2 ring-primary/60 bg-primary/10' : ''}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <h2 className="min-w-0 flex-1 break-words font-body text-sm font-semibold leading-snug text-on-surface">{getDisplayName(frasco)}</h2>
+                  {canManage && <RowActionButton className="-mt-1 shrink-0 border border-outline-variant/40" label={`Editar ${getDisplayName(frasco)}`} icon={<Pencil size={16} />} onClick={() => setEditingFrasco(frasco)} />}
                 </div>
-                {canManage && (
-                  <div className="flex items-center gap-3 shrink-0">
-                    <RowActionButton label={`Editar ${getDisplayName(frasco)}`} icon={<Pencil size={16} />} onClick={() => setEditingFrasco(frasco)} />
-                  </div>
-                )}
-              </div>
+                <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-outline-variant/30 pt-3">
+                  <div><dt className="text-[11px] text-on-surface-variant">Unid. / caja</dt><dd className="mt-0.5 text-sm font-semibold tabular-nums text-on-surface">{frasco.unidadesPorCaja.toLocaleString('es-AR')}</dd></div>
+                  <div><dt className="text-[11px] text-on-surface-variant">Cajas</dt><dd className="mt-0.5 text-sm font-semibold tabular-nums text-on-surface">{frasco.cantidadCajas.toLocaleString('es-AR')}</dd></div>
+                  <div><dt className="text-[11px] text-on-surface-variant">Total unidades</dt><dd className="mt-0.5 text-sm font-bold tabular-nums text-primary">{frasco.total.toLocaleString('es-AR')}</dd></div>
+                </dl>
+              </article>
             ))}
           </div>
         </>
       )}
-      <AgregarFrascoModal open={agregarOpen} onOpenChange={setAgregarOpen} />
       {editingFrasco && <EditarFrascoModal frasco={editingFrasco} onClose={() => setEditingFrasco(null)} />}
     </div>
   )

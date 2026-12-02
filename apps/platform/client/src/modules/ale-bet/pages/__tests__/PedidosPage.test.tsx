@@ -21,7 +21,17 @@ vi.mock('../../lib/api', () => ({
     dashboard: vi.fn(),
     productos: { list: vi.fn(), search: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), lotes: { list: vi.fn(), create: vi.fn(), update: vi.fn() } },
     clientes: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
-    pedidos: { list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), aprobar: vi.fn(), tomar: vi.fn(), completarItem: vi.fn(), preparar: vi.fn(), cancelar: vi.fn(), confirmarCancelacion: vi.fn(), despachar: vi.fn() },
+    pedidos: (() => {
+      const list = vi.fn()
+      return {
+        list,
+        bandeja: vi.fn(async (params?: { bandeja?: 'FACTURACION' }) => ({
+          items: await list(params?.bandeja ? { bandeja: params.bandeja } : undefined),
+          nextCursor: null,
+        })),
+        get: vi.fn(), create: vi.fn(), update: vi.fn(), aprobar: vi.fn(), tomar: vi.fn(), completarItem: vi.fn(), preparar: vi.fn(), cancelar: vi.fn(), confirmarCancelacion: vi.fn(), despachar: vi.fn(),
+      }
+    })(),
     transportistas: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
     remitos: { emitir: vi.fn(), anular: vi.fn(), pdf: vi.fn() },
     stock: { get: vi.fn(), movimientos: vi.fn() },
@@ -31,6 +41,8 @@ vi.mock('../../lib/api', () => ({
 
 vi.mock('@/stores/auth-store', () => ({ useAuthStore: vi.fn() }))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }))
+
+const bandejaMock = vi.mocked(aleBetApi.pedidos.bandeja)
 
 function DetalleStub() {
   const params = useParams<{ id: string }>()
@@ -121,6 +133,20 @@ describe('PedidosPage', () => {
 
     expect(screen.queryByRole('button', { name: 'Borrador' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Solo hoy' })).not.toBeInTheDocument()
+  })
+
+  it('loads the next page without replacing the orders already shown', async () => {
+    bandejaMock
+      .mockResolvedValueOnce({ items: [createPedido({ id: 'first' })], nextCursor: 'first' })
+      .mockResolvedValueOnce({ items: [createPedido({ id: 'second' })], nextCursor: null })
+
+    renderPedidos()
+    await screen.findByTestId('pedido-card-first')
+    fireEvent.click(screen.getByRole('button', { name: 'Cargar más pedidos' }))
+
+    expect(await screen.findByTestId('pedido-card-second')).toBeInTheDocument()
+    expect(screen.getByTestId('pedido-card-first')).toBeInTheDocument()
+    expect(bandejaMock).toHaveBeenLastCalledWith({ cursor: 'first', limit: 50 })
   })
 })
 
@@ -229,6 +255,19 @@ describe('PedidoCard — semantic state styles (UI-01)', () => {
     renderPedidos()
     const card = await screen.findByTestId('pedido-card-pedido-1')
     expect(within(card).getAllByText('Stock descontado')).toHaveLength(2)
+  })
+
+  it('permite reimprimir etiquetas desde la señal de stock descontado', async () => {
+    vi.mocked(aleBetApi.pedidos.list).mockResolvedValue([
+      createPedido({ estado: 'DESPACHADO', remitos: [createRemito()], stockDescontado: true }),
+    ])
+    renderPedidos()
+    const card = await screen.findByTestId('pedido-card-pedido-1')
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Imprimir etiquetas de Cliente A' }))
+
+    expect(screen.getByRole('dialog', { name: 'Imprimir etiquetas' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Cantidad de etiquetas')).toHaveValue('1')
   })
 
   it('DESPACHADO: card has data-estado DESPACHADO, badge visible, no cancelled styling', async () => {

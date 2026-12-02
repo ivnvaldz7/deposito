@@ -11,6 +11,7 @@ const {
   mockDb,
   pdfDocuments,
   releaseActiveReservations,
+  reserveFefo,
   reserveSelectedLots,
   consumeActiveReservations,
   returnConsumedReservations,
@@ -20,6 +21,7 @@ const {
   completeIdempotencyRecord: vi.fn(),
   pdfDocuments: [] as Array<{ texts: string[] }>,
   releaseActiveReservations: vi.fn(),
+  reserveFefo: vi.fn(),
   reserveSelectedLots: vi.fn(),
   consumeActiveReservations: vi.fn(),
   returnConsumedReservations: vi.fn(),
@@ -27,7 +29,7 @@ const {
   mockDb: {
     producto: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), count: vi.fn() },
     lote: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
-    itemPedido: { findFirst: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
+    itemPedido: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
     pedido: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     cliente: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), createMany: vi.fn() },
     reservaStock: { findMany: vi.fn(), updateMany: vi.fn(), create: vi.fn(), aggregate: vi.fn() },
@@ -73,9 +75,11 @@ vi.mock('pdfkit', () => {
 vi.mock('@platform/core', () => {
   const jsonwebtoken = require('jsonwebtoken')
   const { hasPermission } = require('@platform/core/permissions')
+  const { hasFixedLotPrefix } = require('@platform/core/lot-prefix')
   return {
     getAppAccess: (user: { apps?: Record<string, unknown> }, app: string) => user.apps?.[app],
     hasPermission,
+    hasFixedLotPrefix,
     verifyAccessToken: (token: string) => {
       try { return jsonwebtoken.verify(token, process.env.PLATFORM_JWT_SECRET ?? JWT_SECRET) } catch { return null }
     },
@@ -93,6 +97,7 @@ vi.mock('../routes/ale-bet/sse-manager', () => ({ sseManager: { emitToRole: vi.f
 vi.mock('../routes/ale-bet/reservas-service', () => ({
   StockConflictError: class StockConflictError extends Error {},
   releaseActiveReservations,
+  reserveFefo,
   reserveSelectedLots,
   consumeActiveReservations,
   returnConsumedReservations,
@@ -147,6 +152,7 @@ describe('ALEBET-01 HTTP contracts', () => {
     vi.clearAllMocks()
     pdfDocuments.length = 0
     mockDb.$transaction.mockImplementation(async (work: (tx: typeof mockDb) => Promise<unknown>) => work(mockDb))
+    mockDb.cliente.findMany.mockResolvedValue([])
     mockDb.$queryRaw.mockResolvedValue([])
     acquireIdempotencyRecord.mockResolvedValue({ type: 'PROPRIETARY', id: 'idem-1' })
     completeIdempotencyRecord.mockResolvedValue(undefined)
@@ -169,6 +175,77 @@ describe('ALEBET-01 HTTP contracts', () => {
     })
   })
 
+  it('synchronizes the Sheets snapshot after committing a lot expiration edit', async () => {
+    const server = await app()
+    const fecha = '2028-08-31T12:00:00.000Z'
+    mockDb.$queryRaw.mockResolvedValue([{ id: 'lote-1', productoId: 'producto-1', cajas: 2, sueltos: 0, unidadesPorCaja: 10 }])
+    mockDb.reservaStock.aggregate.mockResolvedValue({ _sum: { cantidad: 0 } })
+    mockDb.lote.update.mockResolvedValue({ id: 'lote-1', cajas: 2, sueltos: 0, fechaVencimiento: new Date(fecha) })
+    let committed = false
+    mockDb.$transaction.mockImplementation(async (work: (tx: typeof mockDb) => Promise<unknown>) => {
+      const result = await work(mockDb)
+      committed = true
+      return result
+    })
+    syncStockProjectionAfterCommit.mockImplementationOnce(async () => { expect(committed).toBe(true) })
+    await request(server).put('/api/ale-bet/productos/producto-1/lotes/lote-1')
+      .set('Authorization', `Bearer ${token('admin')}`).send({ fechaVencimiento: fecha }).expect(200)
+    expect(mockDb.lote.update).toHaveBeenCalledWith(expect.objectContaining({ data: { fechaVencimiento: new Date(fecha) } }))
+    expect(syncStockProjectionAfterCommit).toHaveBeenCalledOnce()
+    expect(mockDb.movimientoStock.create).not.toHaveBeenCalled()
+  }, 20_000)
+
+  it('does not synchronize an expiration edit when the lot is missing', async () => {
+    const server = await app()
+    mockDb.$queryRaw.mockResolvedValue([])
+    await request(server).put('/api/ale-bet/productos/producto-1/lotes/lote-inexistente')
+      .set('Authorization', `Bearer ${token('admin')}`).send({ fechaVencimiento: null }).expect(404)
+    expect(syncStockProjectionAfterCommit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['', true],
+    ['?estado=invalido', true],
+    ['?estado=CANCELADO', false],
+  ] as const)('respeta la visibilidad de cargas erróneas para el listado %s', async (query, ocultar) => {
+    mockDb.pedido.findMany.mockResolvedValue([])
+    const server = await app()
+    await request(server).get('/api/ale-bet/pedidos' + query)
+      .set('Authorization', `Bearer ${token('vendedor')}`).expect(200)
+    const where = ocultar
+      ? { vendedorId: 'vendedor-1', auditorias: { none: { accion: 'PEDIDO_ANULADO_POR_CARGA_ERRONEA' } } }
+      : { vendedorId: 'vendedor-1', estado: 'CANCELADO' }
+    expect(mockDb.pedido.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }))
+  })
+
+  it('returns a lightweight cursor page for the operational tray', async () => {
+    mockDb.pedido.findMany.mockResolvedValue([
+      pedido({ id: 'pedido-2' }),
+      pedido({ id: 'pedido-1' }),
+    ])
+    const server = await app()
+
+    const response = await request(server)
+      .get('/api/ale-bet/pedidos/bandeja?limit=1')
+      .set('Authorization', `Bearer ${token('vendedor')}`)
+      .expect(200)
+
+    expect(response.body).toEqual({
+      items: [expect.objectContaining({ id: 'pedido-2' })],
+      nextCursor: 'pedido-2',
+    })
+    expect(mockDb.pedido.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { vendedorId: 'vendedor-1', auditorias: { none: { accion: 'PEDIDO_ANULADO_POR_CARGA_ERRONEA' } } },
+      take: 2,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: expect.objectContaining({
+        cliente: expect.any(Object),
+        items: expect.any(Object),
+        remitos: expect.any(Object),
+      }),
+    }))
+  })
+
   it('creates a validated customer order as BORRADOR without a reservation', async () => {
     mockDb.cliente.findUnique.mockResolvedValue({ id: 'cliente-1', estado: 'VALIDADO' })
     mockDb.pedido.create.mockResolvedValue(pedido())
@@ -188,13 +265,31 @@ describe('ALEBET-01 HTTP contracts', () => {
     mockDb.remito.create.mockResolvedValue({ id: 'remito-manual-1', pedidoId: 'manual-1', numero: '00001-00013216', estado: 'VIGENTE' })
     const server = await app()
 
-    const response = await request(server).post('/api/ale-bet/remitos/manuales').set('Authorization', `Bearer ${token('facturacion')}`)
+    const response = await request(server).post('/api/ale-bet/remitos/manuales').set('Authorization', `Bearer ${token('facturacion')}`).set('Idempotency-Key', 'manual-remito-key')
       .send({ clienteId: 'cliente-1', items: [{ productoId: 'producto-1', cantidad: 3 }] }).expect(201)
 
-    expect(response.body.pedido.esRemitoManual).toBe(true)
+    expect(response.body.pedido).toEqual({ id: 'manual-1' })
+    expect(response.body.remito.id).toBe('remito-manual-1')
     expect(response.body.remito.numero).toBe('00001-00013216')
+    expect(completeIdempotencyRecord).toHaveBeenCalledWith(mockDb, 'idem-1', 201, {
+      pedido: { id: 'manual-1' },
+      remito: { id: 'remito-manual-1', numero: '00001-00013216' },
+    })
     expect(reserveSelectedLots).not.toHaveBeenCalled()
     expect(consumeActiveReservations).not.toHaveBeenCalled()
+  })
+
+  it('keeps a one-off direct delivery address on the document snapshot', async () => {
+    const manualPedido = pedido({ id: 'manual-1', numero: 'RM-1', vendedorId: null, estado: 'PREPARADO', esRemitoManual: true })
+    mockDb.producto.findMany.mockResolvedValue([{ id: 'producto-1', nombre: 'Producto', activo: true }])
+    mockDb.cliente.findUnique.mockResolvedValue({ id: 'cliente-1', nombre: 'FARMVET', activo: true, direccion: null, transportistaPredeterminadoId: null })
+    mockDb.pedido.create.mockResolvedValue(manualPedido)
+    mockDb.remito.create.mockResolvedValue({ id: 'remito-manual-1', pedidoId: 'manual-1', numero: '00001-00013216' })
+    const server = await app()
+    await request(server).post('/api/ale-bet/remitos/manuales').set('Authorization', `Bearer ${token('facturacion')}`)
+      .send({ clienteId: 'cliente-1', items: [{ productoId: 'producto-1', cantidad: 3 }], transporteOcasional: { nombre: 'ENTREGA DIRECTA AL CLIENTE', direccion: 'Calle 123' } }).expect(201)
+    expect(mockDb.remito.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ clienteSnapshot: expect.objectContaining({ nombre: 'FARMVET', direccion: 'Calle 123' }) }) }))
+    expect(mockDb.cliente.update).not.toHaveBeenCalled()
   })
 
   it('blocks Facturación from approving a manual remito and lets Encargado deduct it atomically', async () => {
@@ -379,19 +474,92 @@ describe('ALEBET-01 HTTP contracts', () => {
     expect(returnConsumedReservations).toHaveBeenCalledWith(mockDb, 'pedido-1', 'armador-1', [{ productoId: 'producto-1', cantidad: 2 }], 'Devuelto por el cliente')
   })
 
+  it('adjusts a confirmed Automation order from 25 to 24 and returns one consumed unit', async () => {
+    const automationOrder = pedido({
+      origen: 'AUTOMATION',
+      estado: 'APROBADO',
+      items: [{ id: 'item-1', productoId: 'producto-1', cantidad: 25, cantidadEntregada: 1, completado: false, producto: { id: 'producto-1', nombre: 'Producto' } }],
+      remitos: [],
+    })
+    mockDb.pedido.findUnique.mockResolvedValue(automationOrder)
+    mockDb.itemPedido.update.mockResolvedValue({ ...automationOrder.items[0], cantidad: 24 })
+    mockDb.pedido.update.mockResolvedValue(pedido({ ...automationOrder, version: 2, items: [{ ...automationOrder.items[0], cantidad: 24 }] }))
+    const server = await app()
+
+    const response = await request(server).post('/api/ale-bet/pedidos/pedido-1/ajustes').set('Authorization', `Bearer ${token('admin')}`)
+      .send({ expectedVersion: 1, items: [{ productoId: 'producto-1', cantidad: 24 }], motivo: 'Corrección de carga' }).expect(200)
+
+    expect(response.body.version).toBe(2)
+    expect(returnConsumedReservations).toHaveBeenCalledWith(mockDb, 'pedido-1', 'admin-1', [{ itemPedidoId: 'item-1', productoId: 'producto-1', cantidad: 1 }], 'Corrección de carga')
+    expect(mockDb.itemPedido.update).toHaveBeenCalledWith({ where: { id: 'item-1' }, data: { cantidad: { decrement: 1 } } })
+    expect(reserveFefo).not.toHaveBeenCalled()
+    expect(consumeActiveReservations).not.toHaveBeenCalled()
+  })
+
+  it('adjusts a confirmed Automation order upward by consuming only the additional units', async () => {
+    const automationOrder = pedido({ origen: 'AUTOMATION', estado: 'APROBADO', remitos: [] })
+    mockDb.pedido.findUnique.mockResolvedValue(automationOrder)
+    mockDb.producto.findMany.mockResolvedValue([{ id: 'producto-1' }])
+    mockDb.itemPedido.create.mockResolvedValue({ id: 'item-2', productoId: 'producto-1', cantidad: 2 })
+    mockDb.pedido.update.mockResolvedValue(pedido({ ...automationOrder, version: 2 }))
+    const server = await app()
+
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/ajustes').set('Authorization', `Bearer ${token('admin')}`)
+      .send({ expectedVersion: 1, items: [{ productoId: 'producto-1', cantidad: 5 }] }).expect(200)
+
+    expect(mockDb.itemPedido.create).toHaveBeenCalledWith({
+      data: { pedidoId: 'pedido-1', productoId: 'producto-1', cantidad: 2 },
+      select: { id: true, productoId: true, cantidad: true },
+    })
+    expect(reserveFefo).toHaveBeenCalledWith(mockDb, 'pedido-1', [{ id: 'item-2', productoId: 'producto-1', cantidad: 2 }])
+    expect(consumeActiveReservations).toHaveBeenCalledWith(mockDb, 'pedido-1', 'admin-1')
+    expect(returnConsumedReservations).not.toHaveBeenCalled()
+  })
+
   it('returns physical, reserved and available stock to a vendedor', async () => {
     mockDb.producto.findMany.mockResolvedValue([{ id: 'producto-1', nombre: 'Producto', sku: 'SKU', unidadesPorCaja: 15, lotes: [{ saldos: [{ cantidad: 17, ubicacion: { codigo: 'DEPOSITO' } }], reservas: [{ cantidad: 4 }] }] }])
     const server = await app()
     const response = await request(server).get('/api/ale-bet/productos/search?q=pro').set('Authorization', `Bearer ${token('vendedor')}`).expect(200)
     expect(response.body[0]).toMatchObject({ fisico: 17, reservado: 4, disponible: 13 })
     expect(mockDb.producto.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        OR: expect.arrayContaining([
-          { nombre: { contains: 'pro', mode: 'insensitive' } },
-          { lotes: { some: { numero: { contains: 'pro', mode: 'insensitive' }, activo: true } } },
-        ]),
-      }),
+      where: { activo: true },
     }))
+  })
+
+  it('finds a product when the query omits accents or has a small typo', async () => {
+    mockDb.producto.findMany.mockResolvedValue([{ id: 'producto-1', nombre: 'CÓNICO CRISTAL', sku: 'CON-300', unidadesPorCaja: 24, lotes: [] }])
+    const server = await app()
+
+    const accentless = await request(server).get('/api/ale-bet/productos/search?q=conico').set('Authorization', `Bearer ${token('vendedor')}`).expect(200)
+    const typo = await request(server).get('/api/ale-bet/productos/search?q=cristla').set('Authorization', `Bearer ${token('vendedor')}`).expect(200)
+
+    expect(accentless.body).toHaveLength(1)
+    expect(typo.body).toHaveLength(1)
+  })
+
+  it('excludes exhausted lots from the operational product listing while keeping them persisted', async () => {
+    mockDb.producto.findMany.mockResolvedValue([{
+      id: 'olivitasan-plus', nombre: 'OLIVITASAN PLUS 500 ML', sku: 'OLI-PLUS-500', activo: true, stockMinimo: 10, unidadesPorCaja: 20,
+      lotes: [
+        { id: 'pl0618', numero: 'PL0618', activo: true, saldos: [{ cantidad: 0, ubicacion: { codigo: 'DEPOSITO' } }], reservas: [] },
+        { id: 'pl0614', numero: 'PL0614', activo: true, saldos: [{ cantidad: 0, ubicacion: { codigo: 'ACONDICIONADO' } }], reservas: [] },
+        { id: 'pl0620', numero: 'PL0620', activo: true, saldos: [{ cantidad: 380, ubicacion: { codigo: 'DEPOSITO' } }], reservas: [] },
+        { id: 'pl0621', numero: 'PL0621', activo: true, saldos: [{ cantidad: 400, ubicacion: { codigo: 'DEPOSITO' } }], reservas: [] },
+        { id: 'pl0617', numero: 'PL0617', activo: true, saldos: [], reservas: [] },
+      ],
+    }])
+    const server = await app()
+
+    const response = await request(server)
+      .get('/api/ale-bet/productos')
+      .set('Authorization', `Bearer ${token('vendedor')}`)
+      .expect(200)
+
+    expect(response.body[0]).toMatchObject({ stockTotal: 780, stockDeposito: 780, stockAcondicionado: 0 })
+    expect(response.body[0].lotes).toEqual([
+      expect.objectContaining({ id: 'pl0620', stockTotal: 380 }),
+      expect.objectContaining({ id: 'pl0621', stockTotal: 400 }),
+    ])
   })
 
   it('rejects deactivating a lot while it has active reservations', async () => {
@@ -399,7 +567,7 @@ describe('ALEBET-01 HTTP contracts', () => {
     mockDb.reservaStock.aggregate.mockResolvedValue({ _sum: { cantidad: 3 } })
     const server = await app()
     await request(server).put('/api/ale-bet/productos/producto-1/lotes/lote-1').set('Authorization', `Bearer ${token('admin')}`)
-      .send({ activo: false }).expect(409)
+      .send({ activo: false }).expect(400)
     expect(mockDb.lote.update).not.toHaveBeenCalled()
   })
 

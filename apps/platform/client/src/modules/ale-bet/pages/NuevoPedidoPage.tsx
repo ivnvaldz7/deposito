@@ -23,6 +23,7 @@ import { ProductCard, type ProductoCardDatos } from '../components/ProductCard'
 import { QuantityStepper } from '../components/QuantityStepper'
 import { StockIndicator, nivelStock } from '../components/StockIndicator'
 import { LotAllocationSelector } from '../components/LotAllocationSelector'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 interface CartLine {
   cajas: number
@@ -368,11 +369,11 @@ export default function NuevoPedidoPage() {
   )
 
   const clientesFiltrados = useMemo(() => {
-    const q = busquedaCliente.trim().toLowerCase()
-    if (!q) return clientes
-    return clientes.filter((c) =>
-      `${c.nombre} ${c.contacto ?? ''} ${c.referencia ?? ''}`.toLowerCase().includes(q),
-    )
+    return findApproximateMatches(
+      clientes,
+      busquedaCliente,
+      (cliente) => `${cliente.nombre} ${cliente.contacto ?? ''} ${cliente.referencia ?? ''}`,
+    ).matches
   }, [clientes, busquedaCliente])
 
   const clientesLista = useMemo(() => {

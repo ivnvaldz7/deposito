@@ -9,9 +9,12 @@ const secret = 'test-secret-for-operations-permissions'
 
 const { db, sseManager } = vi.hoisted(() => ({
   db: {
-    cliente: { create: vi.fn(), createMany: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(),
+    cliente: { create: vi.fn(), createMany: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     producto: { findMany: vi.fn() },
     pedido: { count: vi.fn(), findMany: vi.fn() },
+    movimientoStock: { findMany: vi.fn() },
     platformUser: { findMany: vi.fn() },
   },
   sseManager: { addClient: vi.fn(), removeClient: vi.fn() },
@@ -67,13 +70,17 @@ describe('Ale-Bet operations HTTP permission contract', () => {
   beforeEach(() => {
     process.env.PLATFORM_JWT_SECRET = secret
     vi.clearAllMocks()
+    db.$queryRaw.mockResolvedValue([])
+    db.$transaction.mockImplementation(async (work: (tx: typeof db) => Promise<unknown>) => work(db))
     db.cliente.findMany.mockResolvedValue([])
+    db.cliente.findUnique.mockResolvedValue(null)
     db.cliente.create.mockResolvedValue({ id: 'cliente-1' })
     db.cliente.update.mockResolvedValue({ id: 'cliente-1' })
     db.cliente.createMany.mockResolvedValue({ count: 1 })
     db.producto.findMany.mockResolvedValue([])
     db.pedido.count.mockResolvedValue(0)
     db.pedido.findMany.mockResolvedValue([])
+    db.movimientoStock.findMany.mockResolvedValue([])
     db.platformUser.findMany.mockResolvedValue([])
   })
 
@@ -130,6 +137,84 @@ describe('Ale-Bet operations HTTP permission contract', () => {
       await request(server).get('/api/ale-bet/clientes').set(auth(value)).expect(403)
     }
 
+    expect(db.cliente.findMany).not.toHaveBeenCalled()
+  })
+
+  it('returns a controlled conflict when a client name already exists and keeps the API available', async () => {
+    const server = await app()
+    db.cliente.create
+      .mockRejectedValueOnce({ code: 'P2002' })
+      .mockResolvedValueOnce({ id: 'cliente-2', nombre: 'Nombre disponible' })
+    db.cliente.update
+      .mockRejectedValueOnce({ code: 'P2002' })
+      .mockResolvedValueOnce({ id: 'cliente-1', nombre: 'Nombre disponible' })
+
+    await request(server)
+      .post('/api/ale-bet/clientes')
+      .set(auth(token('admin')))
+      .send({ nombre: 'Nombre existente' })
+      .expect(409, { error: 'Ya existe un cliente con ese nombre' })
+
+    await request(server)
+      .post('/api/ale-bet/clientes')
+      .set(auth(token('admin')))
+      .send({ nombre: 'Nombre disponible' })
+      .expect(201)
+
+    await request(server)
+      .put('/api/ale-bet/clientes/cliente-1')
+      .set(auth(token('admin')))
+      .send({ nombre: 'Nombre existente' })
+      .expect(409, { error: 'Ya existe un cliente con ese nombre' })
+
+    await request(server)
+      .put('/api/ale-bet/clientes/cliente-1')
+      .set(auth(token('admin')))
+      .send({ nombre: 'Nombre disponible' })
+      .expect(200)
+  })
+
+  it('blocks normalized or incomplete client names that would duplicate an existing complete record', async () => {
+    const server = await app()
+    db.cliente.findMany.mockResolvedValue([{ id: 'cliente-completo', nombre: 'VOCOS, ROMAN EZEQUIEL' }])
+
+    await request(server)
+      .post('/api/ale-bet/clientes')
+      .set(auth(token('admin')))
+      .send({ nombre: 'Vocos Roman' })
+      .expect(409, { error: 'Ya existe o podría duplicar al cliente "VOCOS, ROMAN EZEQUIEL". Usá la ficha existente.' })
+
+    expect(db.cliente.create).not.toHaveBeenCalled()
+
+    db.cliente.findMany.mockResolvedValue([{ id: 'cliente-completo', nombre: 'LA RED COMERCIAL SRL' }])
+    await request(server)
+      .post('/api/ale-bet/clientes/import')
+      .set(auth(token('admin')))
+      .send({ clientes: [{ nombre: 'La Red Comercial' }] })
+      .expect(409, { error: 'Ya existe o podría duplicar al cliente "LA RED COMERCIAL SRL". Usá la ficha existente.' })
+
+    expect(db.cliente.createMany).not.toHaveBeenCalled()
+  })
+
+  it('finds inactive customers and blocks the same CUIT even under a different name', async () => {
+    const server = await app()
+    db.cliente.findMany.mockResolvedValue([{ nombre: 'DISTRIBUIDORA CAÑUELAS', activo: false, cuit: '30123456789' }])
+    await request(server).get('/api/ale-bet/clientes?incluirInactivos=true').set(auth(token('admin'))).expect(200)
+    expect(db.cliente.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: undefined }))
+    await request(server).get('/api/ale-bet/clientes').set(auth(token('admin'))).expect(200)
+    expect(db.cliente.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { activo: true } }))
+    await request(server).post('/api/ale-bet/clientes').set(auth(token('admin')))
+      .send({ nombre: 'Otra denominación', cuit: '30-12345678-9' })
+      .expect(409, { error: 'El cliente "DISTRIBUIDORA CAÑUELAS" ya existe y está inactivo. Buscalo en Clientes para revisarlo y activarlo.' })
+    expect(db.cliente.create).not.toHaveBeenCalled()
+  })
+
+  it('allows editing an existing duplicate without changing its identity', async () => {
+    const server = await app()
+    db.cliente.findUnique.mockResolvedValue({ nombre: 'DOMVIL S.A.', cuit: null })
+    db.cliente.findMany.mockResolvedValue([{ nombre: 'DOMVIL S.A. INTEGRACION', activo: true, cuit: null }])
+    await request(server).put('/api/ale-bet/clientes/cliente-1').set(auth(token('admin')))
+      .send({ nombre: 'DOMVIL S.A.', direccion: 'Nueva dirección' }).expect(200)
     expect(db.cliente.findMany).not.toHaveBeenCalled()
   })
 

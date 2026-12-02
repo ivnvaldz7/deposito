@@ -9,6 +9,7 @@ import frascosRoutes from './frascos'
 import materialesEmpaqueRoutes from './materiales-empaque'
 import pendientesRoutes from './pendientes'
 import zeroxRoutes from './zerox'
+import proveedorEstuchesRoutes from './proveedor-estuches'
 import usersRoutes from './users'
 import ordenesRoutes from './ordenes'
 import eventsRoutes from './events'
@@ -33,6 +34,7 @@ export function createDepositoRoutes(): Router {
   router.use('/materiales-empaque', materialesEmpaqueRoutes)
   router.use('/pendientes', pendientesRoutes)
   router.use('/zerox', zeroxRoutes)
+  router.use('/proveedor-estuches', proveedorEstuchesRoutes)
   router.use('/users', usersRoutes)
   router.use('/ordenes', ordenesRoutes)
   router.use('/events', eventsRoutes)

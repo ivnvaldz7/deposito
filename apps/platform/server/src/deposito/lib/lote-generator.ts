@@ -15,12 +15,11 @@ import { prisma } from './prisma'
  * alta concurrencia podría haber colisiones (aceptable para MVP).
  */
 export async function generarLote(): Promise<string> {
-  const result = await prisma.$queryRaw<{ max_num: number | null }[]>`
-    SELECT MAX(NULLIF(REGEXP_REPLACE(lote, '[^0-9]', '', 'g'), '')::INTEGER) as max_num
+  const result = await prisma.$queryRaw<{ siguiente: string }[]>`
+    SELECT (COALESCE(MAX(NULLIF(REGEXP_REPLACE(lote, '[^0-9]', '', 'g'), '')::numeric), 0) + 1)::text AS siguiente
     FROM deposito.acta_items
     WHERE categoria != 'droga'
   `
 
-  const maxNum = result[0]?.max_num ?? 0
-  return String(maxNum + 1)
+  return result[0]?.siguiente ?? '1'
 }

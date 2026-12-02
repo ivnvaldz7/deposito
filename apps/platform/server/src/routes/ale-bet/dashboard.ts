@@ -1,9 +1,9 @@
 import { Router } from 'express'
 import { platformDb as prisma } from '@platform/db'
-import { getAppAccess, type JwtPayload } from '@platform/core'
+import { getAppAccess, hasPermission, type JwtPayload } from '@platform/core'
 import { requirePermission } from '../../middlewares/require-permission'
 import { aggregateProductAvailability } from './stock-aggregation'
-import { automationDocumentTrayWhere } from './automation-document-tray'
+import { automationDocumentTrayWhere, visibleEnOperacion } from './automation-document-tray'
 
 const router = Router()
 
@@ -22,8 +22,8 @@ async function getPlatformUserNames(): Promise<Map<string, string>> {
 router.get('/', requirePermission('ale-bet', 'dashboard.read'), async (req, res) => {
   const role = req.user ? getAppAccess(req.user as JwtPayload, 'ale-bet')?.rol : undefined
   const isArmador = role === 'armador'
-  // El indicador cuenta la cola documental; la lista de recientes muestra
-  // todos los pedidos, igual que Historial. Armador conserva su vista manual.
+  const canReadStock = req.user ? hasPermission(req.user as JwtPayload, 'ale-bet', 'stock.read') : false
+  // La lista de recientes conserva los pedidos despachados y excluye cargas erróneas anuladas.
   const operationalVisibility = isArmador
     ? { origen: 'MANUAL' as const }
     : automationDocumentTrayWhere()
@@ -33,7 +33,7 @@ router.get('/', requirePermission('ale-bet', 'dashboard.read'), async (req, res)
       ? { vendedorId: (req.user as JwtPayload).sub }
       : {}
 
-  const [productos, pedidosHoy, pendientesTomar, preparados, enArmado, pedidosRecientes, users] = await Promise.all([
+  const [productos, pedidosHoy, pendientesTomar, preparados, enArmado, pedidosRecientes, movimientosRecientes, users] = await Promise.all([
     prisma.producto.findMany({
       where: { activo: true },
       include: {
@@ -55,7 +55,7 @@ router.get('/', requirePermission('ale-bet', 'dashboard.read'), async (req, res)
     isArmador ? prisma.pedido.count({ where: { estado: 'PREPARADO', origen: 'MANUAL' } }) : Promise.resolve(0),
     isArmador ? prisma.pedido.count({ where: { estado: 'EN_ARMADO', origen: 'MANUAL' } }) : Promise.resolve(0),
     prisma.pedido.findMany({
-      where: recentVisibility,
+      where: { ...recentVisibility, ...visibleEnOperacion },
       take: 10,
       orderBy: { createdAt: 'desc' },
       include: {
@@ -63,15 +63,39 @@ router.get('/', requirePermission('ale-bet', 'dashboard.read'), async (req, res)
         items: true,
       },
     }),
+    canReadStock ? prisma.movimientoStock.findMany({
+      take: 10,
+      orderBy: { createdAt: 'desc' },
+    }) : Promise.resolve([]),
     getPlatformUserNames(),
   ])
 
   const userMap = users
+  const movimientoProductoIds = [...new Set(movimientosRecientes.map((movimiento) => movimiento.productoId))]
+  const productosDeMovimientos = movimientoProductoIds.length > 0
+    ? await prisma.producto.findMany({
+      where: { id: { in: movimientoProductoIds } },
+      select: { id: true, nombre: true },
+    })
+    : []
+  const productoNombrePorId = new Map(productosDeMovimientos.map((producto) => [producto.id, producto.nombre]))
 
-  const stockCritico = productos.filter((producto) => aggregateProductAvailability(producto).stockBajo).length
+  const productosCriticos = productos.flatMap((producto) => {
+    const disponibilidad = aggregateProductAvailability(producto)
+    if (!disponibilidad.stockBajo || producto.stockMinimo === null) return []
+
+    return [{
+      id: producto.id,
+      nombre: producto.nombre,
+      stockActual: disponibilidad.stockTotal,
+      stockMinimo: producto.stockMinimo,
+    }]
+  })
+  const stockCritico = productosCriticos.length
 
   res.json({
     stockCritico,
+    productosCriticos,
     pedidosHoy,
     pendientesRemito: isArmador ? 0 : pedidosHoy,
     enArmado,
@@ -89,6 +113,14 @@ router.get('/', requirePermission('ale-bet', 'dashboard.read'), async (req, res)
       armadorNombre: pedido.armadorId ? (userMap.get(pedido.armadorId) ?? 'Sin armador') : null,
       cantidadItems: pedido.items.length,
       createdAt: pedido.createdAt,
+    })),
+    movimientosRecientes: movimientosRecientes.map((movimiento) => ({
+      id: movimiento.id,
+      productoNombre: productoNombrePorId.get(movimiento.productoId) ?? 'Producto no disponible',
+      tipo: movimiento.tipo,
+      cantidad: movimiento.cantidad,
+      referencia: movimiento.referencia,
+      createdAt: movimiento.createdAt,
     })),
   })
 })

@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 import { useAuthStore } from '@/stores/auth-store'
 import { can } from '@/lib/permissions'
@@ -30,13 +31,14 @@ import {
   pedidoClientePendiente,
 } from '../lib/estados'
 import { roleHasPermission } from '@platform/core/permissions'
-import { aleBetApi, type Cliente, type Pedido, type PedidoItemInput, type PedidoDisponibilidadStock } from '../lib/api'
+import { aleBetApi, type Cliente, type Pedido, type PedidoItem, type PedidoItemInput, type PedidoDisponibilidadStock } from '../lib/api'
 import {
   descargarRemitoPdf,
   pedidosKeys,
   useAnularRemito,
+  useCompletarFaltantesPedido,
   useAprobarDescuentoRemito,
-  useAmpliarPedidoConfirmado,
+  useAjustarPedidoConfirmado,
   useAprobarPedido,
   useAprobarDescuentoRemitoManual,
   useCancelarPedido,
@@ -60,6 +62,7 @@ import {
   useUpdatePedido,
 } from '../queries'
 import { BottomSheet } from '../components/BottomSheet'
+import { AnularPedidoDuplicado } from '../components/AnularPedidoDuplicado'
 import { ArmadorActionBar } from '../components/ArmadorActionBar'
 import { ProductCard, type ProductoCardDatos } from '../components/ProductCard'
 import { QuantityStepper } from '../components/QuantityStepper'
@@ -184,9 +187,11 @@ function CambiarClienteSheet({ open, onClose, clientes, recientes, onSelect }: C
   const createCliente = useCreateCliente()
 
   const filtrados = useMemo(() => {
-    const q = busqueda.trim().toLowerCase()
-    if (!q) return clientes
-    return clientes.filter((c) => `${c.nombre} ${c.contacto ?? ''} ${c.referencia ?? ''}`.toLowerCase().includes(q))
+    return findApproximateMatches(
+      clientes,
+      busqueda,
+      (cliente) => `${cliente.nombre} ${cliente.contacto ?? ''} ${cliente.referencia ?? ''}`,
+    ).matches
   }, [clientes, busqueda])
 
   const lista = useMemo(() => {
@@ -586,8 +591,7 @@ function TransportSelector({ transportistas, transporteId, setTransporteId, usar
 
   const filtered = useMemo(() => {
     if (!search || (selectedT && search === selectedT.nombre) || (usarOcasional && search === "OTRO / TRANSPORTE OCASIONAL") || (usarEntregaDirecta && search === "ENTREGA DIRECTA AL CLIENTE")) return transportistas
-    const s = search.toLowerCase()
-    return transportistas.filter(t => t.nombre.toLowerCase().includes(s) || (t.direccion && t.direccion.toLowerCase().includes(s)))
+    return findApproximateMatches(transportistas, search, (transportista) => `${transportista.nombre} ${transportista.direccion ?? ''}`).matches
   }, [transportistas, search, selectedT, usarOcasional, usarEntregaDirecta])
 
   return (
@@ -746,14 +750,14 @@ export default function PedidoDetailPage() {
   }
 
   if (pedido.origen === 'AUTOMATION') {
-    return <AutomationPedidoDetail pedido={pedido} />
+    return <><AnularPedidoDuplicado key={pedido.id} pedido={pedido} /><AutomationPedidoDetail pedido={pedido} /></>
   }
 
   if (pedido.esRemitoManual && pedido.estado === 'PREPARADO') {
     return <RemitoManualPendienteDetalle pedido={pedido} />
   }
 
-  return <PedidoDetailPageLegacy pedidoData={pedido} />
+  return <><AnularPedidoDuplicado key={pedido.id} pedido={pedido} /><PedidoDetailPageLegacy pedidoData={pedido} /></>
 }
 
 function RemitoManualPendienteDetalle({ pedido }: { pedido: Pedido }) {
@@ -1096,7 +1100,7 @@ function PedidoDetailPageLegacy({ pedidoData }: { pedidoData: any }) {
       setMotivoDevolucionError(motivo.length === 0 ? 'Indicá el motivo de la devolución' : 'El motivo debe tener al menos 3 caracteres')
       return
     }
-    const items = pedido.items.flatMap((item) => {
+    const items = pedido.items.flatMap((item: PedidoItem) => {
       const line = devolucionCarrito[item.productoId] ?? { cajas: 0, sueltos: 0 }
       const cantidad = cantidadLinea(line.cajas, line.sueltos, item.producto.unidadesPorCaja)
       return cantidad > 0 ? [{ productoId: item.productoId, cantidad }] : []
@@ -2165,18 +2169,18 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
   const [entregaCantidades, setEntregaCantidades] = useState<Record<string, number>>({})
   const [remitoParaDescuento, setRemitoParaDescuento] = useState<any | null>(null)
   const [disponibilidadDescuento, setDisponibilidadDescuento] = useState<PedidoDisponibilidadStock | null>(null)
-  const [devolucionOpen, setDevolucionOpen] = useState(false)
-  const [devolucionCarrito, setDevolucionCarrito] = useState<Carrito>({})
-  const [motivoDevolucion, setMotivoDevolucion] = useState('')
-  const [motivoDevolucionError, setMotivoDevolucionError] = useState<string | null>(null)
-  const [ampliacionOpen, setAmpliacionOpen] = useState(false)
-  const [ampliacionBusqueda, setAmpliacionBusqueda] = useState('')
-  const [ampliacionCarrito, setAmpliacionCarrito] = useState<Carrito>({})
-  const [ampliacionProductos, setAmpliacionProductos] = useState<Record<string, ProductoCardDatos>>({})
-  const [ampliacionError, setAmpliacionError] = useState<string | null>(null)
+  const [disponibilidadFaltantes, setDisponibilidadFaltantes] = useState<PedidoDisponibilidadStock | null>(null)
+  const [errorFaltantes, setErrorFaltantes] = useState<string | null>(null)
+  const completarFaltantesKeyRef = useRef<{ fingerprint: string; expectedVersion: number; payload: string; key: string } | null>(null)
+  const [ajusteOpen, setAjusteOpen] = useState(false)
+  const [ajusteBusqueda, setAjusteBusqueda] = useState('')
+  const [ajusteCarrito, setAjusteCarrito] = useState<Carrito>({})
+  const [ajusteProductos, setAjusteProductos] = useState<Record<string, Pick<ProductoCardDatos, "id" | "nombre" | "sku" | "unidadesPorCaja">>>({})
+  const [motivoAjuste, setMotivoAjuste] = useState('')
+  const [ajusteError, setAjusteError] = useState<string | null>(null)
 
-  const ampliacionBusquedaDebounced = useDebouncedValue(ampliacionBusqueda, 200)
-  const { data: resultadosAmpliacion = [] } = useProductosSearch(ampliacionBusquedaDebounced)
+  const ajusteBusquedaDebounced = useDebouncedValue(ajusteBusqueda, 200)
+  const { data: resultadosAjuste = [] } = useProductosSearch(ajusteBusquedaDebounced)
 
   const ocasionalNombreRef = useRef<HTMLInputElement>(null)
   const ocasionalDireccionRef = useRef<HTMLInputElement>(null)
@@ -2184,10 +2188,11 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
   const emitirRemitoMutation = useEmitirRemito()
   const anularRemitoMutation = useAnularRemito()
   const aprobarDescuentoRemitoMutation = useAprobarDescuentoRemito()
-  const devolucionMutation = useRegistrarDevolucionPedido()
-  const ampliacionMutation = useAmpliarPedidoConfirmado()
+  const completarFaltantesMutation = useCompletarFaltantesPedido()
+  const ajusteMutation = useAjustarPedidoConfirmado()
 
   const remitosVigentes = pedido?.remitos?.filter((r: any) => r.estado === 'VIGENTE') ?? []
+  const descuentosPendientes = remitosVigentes.some((remito: any) => !remito.descuentoAprobadoAt)
   const remitoVigente = remitosVigentes[0] ?? null
   const remitosInvalidados = pedido?.remitos?.filter((r: any) => r.estado === 'INVALIDADO') ?? []
 
@@ -2197,105 +2202,86 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
       setTransporteId((current) => current || defaultId)
     }
   }, [pedido?.cliente?.transportistaPredeterminadoId, transportistas, usarOcasional])
-  const canDevolver = canRegistrarDevolucion(pedido, rol, userId)
-  const canAmpliar = rol === 'admin' && can(user, 'ale-bet', 'pedidos.edit') && pedido.estado === 'APROBADO'
+  const canAjustar = rol === 'admin'
+    && can(user, 'ale-bet', 'pedidos.edit')
+    && pedido.origen === 'AUTOMATION'
+    && ['APROBADO', 'DESPACHADO'].includes(pedido.estado)
+    && remitosVigentes.length === 0
   const itemsAgrupados = useMemo(() => {
-    const grouped = new Map<string, any>()
+    const grouped = new Map<string, PedidoItem>()
     for (const item of pedido.items) {
       const previous = grouped.get(item.productoId)
-      grouped.set(item.productoId, previous ? { ...previous, cantidad: previous.cantidad + item.cantidad } : item)
+      grouped.set(item.productoId, previous ? {
+        ...previous,
+        cantidad: previous.cantidad + item.cantidad,
+        cantidadEntregada: (previous.cantidadEntregada ?? 0) + (item.cantidadEntregada ?? 0),
+      } : item)
     }
     return [...grouped.values()]
   }, [pedido.items])
-  const entregaParcial = Boolean(pedido?.descuentoPorRemito)
+  const entregaDocumental = pedido.origen === 'AUTOMATION' && pedido.descuentoPorRemito && pedido.estado === 'DESPACHADO' && (pedido.remitos?.length ?? 0) === 0 && itemsAgrupados.length > 0 && itemsAgrupados.every((item: any) => item.cantidadEntregada === item.cantidad)
+  const entregaParcial = pedido.estado !== 'CANCELADO' && Boolean(pedido?.descuentoPorRemito) && !entregaDocumental
+  const puedeCompletarFaltantes = pedido.origen === 'AUTOMATION' && pedido.estado === 'PENDIENTE_PARCIAL' && pedido.descuentoPorRemito && (rol === 'admin' || rol === 'encargado') && can(user, 'ale-bet', 'pedidos.dispatch') && !descuentosPendientes && itemsAgrupados.some((item) => item.cantidad > item.cantidadEntregada)
   const puedeEmitirParcial = esRemitos && canEmitirRemito(pedido, rol) && itemsAgrupados.some((item: any) => Math.max(0, item.cantidad - (item.cantidadEntregada ?? 0)) > 0)
 
-  function abrirAmpliacion() {
-    setAmpliacionBusqueda('')
-    setAmpliacionCarrito({})
-    setAmpliacionProductos({})
-    setAmpliacionError(null)
-    setAmpliacionOpen(true)
+  function abrirAjuste() {
+    const initialCarrito: Carrito = {}
+    const initialProductos: Record<string, Pick<ProductoCardDatos, "id" | "nombre" | "sku" | "unidadesPorCaja">> = {}
+    for (const item of itemsAgrupados) {
+      initialCarrito[item.productoId] = calcularCajasSueltos(item.cantidad, item.producto.unidadesPorCaja)
+      initialProductos[item.productoId] = item.producto
+    }
+    setAjusteBusqueda('')
+    setAjusteCarrito(initialCarrito)
+    setAjusteProductos(initialProductos)
+    setMotivoAjuste('')
+    setAjusteError(null)
+    setAjusteOpen(true)
   }
 
   function agregarProducto(producto: ProductoCardDatos) {
-    setAmpliacionProductos((previous) => ({ ...previous, [producto.id]: producto }))
-    setAmpliacionCarrito((previous) => {
+    setAjusteProductos((previous) => ({ ...previous, [producto.id]: producto }))
+    setAjusteCarrito((previous) => {
       const current = previous[producto.id] ?? { cajas: 0, sueltos: 0 }
       const next = calcularCajasSueltos(cantidadLinea(current.cajas, current.sueltos, producto.unidadesPorCaja) + 1, producto.unidadesPorCaja)
       return { ...previous, [producto.id]: next }
     })
   }
 
-  function cambiarAmpliacion(productoId: string, cajas: number, sueltos: number) {
-    setAmpliacionCarrito((previous) => ({ ...previous, [productoId]: { cajas, sueltos } }))
+  function cambiarAjuste(productoId: string, cajas: number, sueltos: number) {
+    setAjusteCarrito((previous) => ({ ...previous, [productoId]: { cajas, sueltos } }))
   }
 
-  function quitarAmpliacion(productoId: string) {
-    setAmpliacionCarrito((previous) => {
-      const { [productoId]: _, ...rest } = previous
-      return rest
-    })
-    setAmpliacionProductos((previous) => {
-      const { [productoId]: _, ...rest } = previous
-      return rest
-    })
+  function quitarAjuste(productoId: string) {
+    setAjusteCarrito((previous) => ({ ...previous, [productoId]: { cajas: 0, sueltos: 0 } }))
   }
 
-  async function guardarAmpliacion() {
-    const items = Object.entries(ampliacionCarrito).flatMap(([productoId, line]) => {
-      const producto = ampliacionProductos[productoId]
+  async function guardarAjuste() {
+    const items = Object.entries(ajusteCarrito).flatMap(([productoId, line]) => {
+      const producto = ajusteProductos[productoId]
       if (!producto) return []
       const cantidad = cantidadLinea(line.cajas, line.sueltos, producto.unidadesPorCaja)
-      return cantidad > 0 ? [{ productoId, cantidad }] : []
+      return [{ productoId, cantidad }]
     })
-    if (items.length === 0) {
-      setAmpliacionError('Agregá al menos una unidad al pedido')
+    if (items.every((item) => item.cantidad === 0)) {
+      setAjusteError('El pedido debe conservar al menos una unidad')
       return
     }
-    setAmpliacionError(null)
+    const currentByProduct = new Map(itemsAgrupados.map((item: any) => [item.productoId, item.cantidad]))
+    const hasReduction = items.some((item) => item.cantidad < (currentByProduct.get(item.productoId) ?? 0))
+    const motivo = motivoAjuste.trim()
+    if (hasReduction && motivo.length < 3) {
+      setAjusteError(motivo.length === 0 ? 'Indicá el motivo del ajuste que repone stock' : 'El motivo debe tener al menos 3 caracteres')
+      return
+    }
+    setAjusteError(null)
     try {
-      await ampliacionMutation.mutateAsync({ id: pedido.id, expectedVersion: pedido.version, items, idempotencyKey: newIdempotencyKey() })
-      toast.success('Pedido actualizado y stock adicional descontado')
-      setAmpliacionOpen(false)
+      await ajusteMutation.mutateAsync({ id: pedido.id, expectedVersion: pedido.version, items, motivo: motivo || undefined, idempotencyKey: newIdempotencyKey() })
+      toast.success('Pedido ajustado y stock reconciliado')
+      setAjusteOpen(false)
       void qc.invalidateQueries({ queryKey: pedidosKeys.all })
     } catch (error) {
-      setAmpliacionError(error instanceof Error ? error.message : 'No se pudo actualizar el pedido')
-    }
-  }
-
-  function abrirDevolucion() {
-    const initial: Carrito = {}
-    for (const item of itemsAgrupados) initial[item.productoId] = { cajas: 0, sueltos: 0 }
-    setDevolucionCarrito(initial)
-    setMotivoDevolucion('')
-    setMotivoDevolucionError(null)
-    setDevolucionOpen(true)
-  }
-
-  async function registrarDevolucion() {
-    const motivo = motivoDevolucion.trim()
-    if (motivo.length < 3) {
-      setMotivoDevolucionError(motivo.length === 0 ? 'Indicá el motivo de la devolución' : 'El motivo debe tener al menos 3 caracteres')
-      return
-    }
-    const items = itemsAgrupados.flatMap((item: any) => {
-      const line = devolucionCarrito[item.productoId] ?? { cajas: 0, sueltos: 0 }
-      const cantidad = cantidadLinea(line.cajas, line.sueltos, item.producto.unidadesPorCaja)
-      return cantidad > 0 ? [{ productoId: item.productoId, cantidad }] : []
-    })
-    if (items.length === 0) {
-      setMotivoDevolucionError('Indicá al menos una cantidad para devolver')
-      return
-    }
-    setMotivoDevolucionError(null)
-    try {
-      await devolucionMutation.mutateAsync({ id: pedido.id, expectedVersion: pedido.version, items, motivo, idempotencyKey: newIdempotencyKey() })
-      toast.success('Devolución registrada y stock repuesto')
-      setDevolucionOpen(false)
-      void qc.invalidateQueries({ queryKey: pedidosKeys.all })
-    } catch (error) {
-      setMotivoDevolucionError(error instanceof Error ? error.message : 'No se pudo registrar la devolución')
+      setAjusteError(error instanceof Error ? error.message : 'No se pudo ajustar el pedido')
     }
   }
 
@@ -2418,6 +2404,49 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
     }
   }
 
+  async function abrirCompletarFaltantes() {
+    try {
+      await qc.invalidateQueries({ queryKey: pedidosKeys.detail(pedido.id) })
+      const availability = await aleBetApi.remitos.disponibilidadFaltantes(pedido.id)
+      completarFaltantesKeyRef.current = null
+      setErrorFaltantes(null)
+      setDisponibilidadFaltantes(availability)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo consultar el stock disponible')
+    }
+  }
+
+  async function completarFaltantes(selecciones: PedidoDisponibilidadStock['allocations']) {
+    if (!disponibilidadFaltantes) return
+    setErrorFaltantes(null)
+    const expectedVersion = pedido.version
+    const payload = JSON.stringify({ fingerprint: disponibilidadFaltantes.fingerprint, selecciones, transferencias: disponibilidadFaltantes.transferencias })
+    const previousAttempt = completarFaltantesKeyRef.current
+    const idempotencyKey = previousAttempt?.fingerprint === disponibilidadFaltantes.fingerprint
+      && previousAttempt.expectedVersion === expectedVersion
+      && previousAttempt.payload === payload
+      ? previousAttempt.key
+      : newIdempotencyKey()
+    completarFaltantesKeyRef.current = { fingerprint: disponibilidadFaltantes.fingerprint, expectedVersion, payload, key: idempotencyKey }
+    try {
+      await completarFaltantesMutation.mutateAsync({
+        pedidoId: pedido.id,
+        expectedVersion,
+        fingerprint: disponibilidadFaltantes.fingerprint,
+        selecciones,
+        transferencias: disponibilidadFaltantes.transferencias,
+        idempotencyKey,
+      })
+      toast.success('Pedido despachado y stock descontado')
+      completarFaltantesKeyRef.current = null
+      setDisponibilidadFaltantes(null)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudieron completar los faltantes'
+      setErrorFaltantes(message)
+      toast.error(message)
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1000px] flex flex-col">
       {entregaParcial && remitosVigentes.length > 0 && (
@@ -2430,14 +2459,24 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
           })}
         </section>
       )}
-      <section className="bg-surface-container-high shadow-sm lg:rounded-2xl">
-        <div className="px-4 py-5 lg:px-8 lg:py-7 border-b border-white/10 bg-surface-container-low">
-          <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
+      {puedeCompletarFaltantes && (
+        <section className="mb-4 space-y-3 rounded-xl border border-success/40 bg-success/5 p-4">
+          <div>
+            <h2 className="font-body text-[15px] font-bold text-on-surface">Completar faltantes</h2>
+            <p className="mt-1 font-body text-[12px] text-on-surface-variant">Seleccioná los lotes disponibles. Al completar todas las unidades pendientes, se descontará el stock y el pedido pasará a Despachado, sin emitir remito.</p>
+          </div>
+          <Button onClick={() => void abrirCompletarFaltantes()} className="h-10 px-4">Completar pedido y descontar stock</Button>
+        </section>
+      )}
+      <section className="overflow-hidden bg-surface-container-high shadow-sm lg:rounded-2xl">
+        <div className="border-b border-white/10 bg-surface-container-low px-4 py-5 lg:px-7 lg:py-6">
+          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
             <div className="min-w-0 flex-1">
-              <h1 className="text-[22px] md:text-[26px] font-bold tracking-tight text-on-surface leading-tight">
+              <p data-testid="pedido-numero" className="font-body text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Pedido {pedido.numero}</p>
+              <h1 className="mt-1 text-[22px] md:text-[26px] font-bold tracking-tight text-on-surface leading-tight">
                 {pedido.cliente.nombre}
               </h1>
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[13px] text-on-surface-variant">
+              {(pedido.cliente?.cuit || pedido.cliente?.direccion || pedido.cliente?.contacto) && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[13px] text-on-surface-variant">
                 {pedido.cliente?.cuit && <span>CUIT {pedido.cliente.cuit}</span>}
                 {pedido.cliente?.direccion && (
                   <>
@@ -2451,61 +2490,54 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
                     <span>Contacto: {pedido.cliente.contacto}</span>
                   </>
                 )}
-              </div>
-              <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[13px] text-on-surface-variant">
-                <span data-testid="pedido-numero" className="font-semibold text-on-surface">Pedido {pedido.numero}</span>
-                <span className="hidden md:inline text-outline/40">•</span>
+              </div>}
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[13px] text-on-surface-variant">
                 <span>Creado {formatFechaHora(pedido.createdAt)}</span>
                 <span className="hidden md:inline text-outline/40">•</span>
-                <span className="font-semibold text-on-surface">Automation · Confirmado</span>
+                <span className="font-semibold text-on-surface">{pedido.estado === 'CANCELADO' ? 'Automation · Anulado' : 'Automation · Confirmado'}</span>
               </div>
             </div>
             
-            <div className="flex flex-col md:items-end justify-start gap-2 shrink-0 md:w-56">
+            <div className="flex flex-wrap items-center gap-2 md:max-w-[340px] md:justify-end">
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-primary/20 bg-primary/10">
                 <FileText size={16} className="text-primary" />
                 <span className="font-body text-[13px] font-medium text-primary">
-                  {entregaParcial ? `${remitosVigentes.length} entrega${remitosVigentes.length === 1 ? '' : 's'} emitida${remitosVigentes.length === 1 ? '' : 's'}` : remitoVigente ? 'Remito emitido' : 'Pendiente de remito'}
+                  {pedido.estado === 'CANCELADO' ? 'Anulado' : entregaParcial ? `${remitosVigentes.length} entrega${remitosVigentes.length === 1 ? '' : 's'} emitida${remitosVigentes.length === 1 ? '' : 's'}` : remitoVigente ? 'Remito emitido' : 'Pendiente de remito'}
                 </span>
               </div>
-              {canDevolver && (
-                <Button variant="outline" onClick={abrirDevolucion} className="h-9 w-full px-4 text-[12px]">
-                  Registrar devolución
-                </Button>
-              )}
-              {canAmpliar && (
-                <Button variant="outline" onClick={abrirAmpliacion} className="h-9 w-full px-4 text-[12px]">
-                  Modificar pedido
+              {canAjustar && (
+                <Button variant="outline" onClick={abrirAjuste} className="h-9 px-4 text-[12px]">
+                  Ajustar pedido
                 </Button>
               )}
             </div>
           </div>
         </div>
 
-        <div className="p-4 lg:p-8 space-y-6">
-          <div>
-            <h2 className="text-[20px] font-bold tracking-tight text-on-surface mb-4">Productos</h2>
-            <div className="flex flex-col border-t border-white/10">
+        <div className="px-4 py-5 lg:px-7 lg:py-6">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="text-[18px] font-bold tracking-tight text-on-surface">Productos</h2>
+            <span className="font-body text-[12px] text-on-surface-variant">{itemsAgrupados.length} {itemsAgrupados.length === 1 ? 'producto' : 'productos'}</span>
+          </div>
+          <div className="overflow-hidden rounded-xl border border-white/10 bg-surface-container-low">
+            <div className="hidden border-b border-white/10 px-4 py-2 font-body text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant sm:flex sm:items-center sm:gap-5">
+              <span className="min-w-0 flex-1">Producto</span>
+              <span className="w-[175px] text-right">Presentación</span>
+              <span className="w-[70px] text-right">Total</span>
+            </div>
+            <div className="divide-y divide-white/10">
               {itemsAgrupados.map((item: any) => {
                 const base = calcularCajasSueltos(item.cantidad, item.producto.unidadesPorCaja)
                 const entregado = item.cantidadEntregada ?? 0
                 const pendiente = Math.max(0, item.cantidad - entregado)
                 return (
-                  <div key={item.productoId}>
-                    <LineaDetalle
-                      productoId={item.productoId}
-                      nombre={item.producto.nombre}
-                      sku={item.producto.sku}
-                      cajas={base.cajas}
-                      sueltos={base.sueltos}
-                      unidades={item.cantidad}
-                      unidadesPorCaja={item.producto.unidadesPorCaja}
-                      completado={item.completado}
-                      editable={false}
-                      completable={false}
-                      isFacturacion={true}
-                    />
-                    {entregaParcial && <p className="-mt-2 pb-3 pl-1 font-body text-[12px] text-on-surface-variant">Entregado: <strong className="text-on-surface">{entregado} un</strong> · Pendiente: <strong className="text-primary">{pendiente} un</strong></p>}
+                  <div key={item.productoId} data-testid={`linea-${item.productoId}`} className="px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 sm:flex-nowrap">
+                      <p className="min-w-[180px] flex-1 font-body text-[13px] font-semibold text-on-surface">{item.producto.nombre}</p>
+                      <span className="font-body text-[12px] text-on-surface-variant sm:w-[175px] sm:text-right">{base.cajas} caja{base.cajas === 1 ? '' : 's'} · {base.sueltos} unidad{base.sueltos === 1 ? '' : 'es'}</span>
+                      <strong className="ml-auto w-[70px] text-right font-body text-[13px] text-on-surface">{item.cantidad} un</strong>
+                    </div>
+                    {entregaParcial && <p className="mt-1 font-body text-[12px] text-on-surface-variant">Entregado: <strong className="text-on-surface">{entregado} un</strong> · Pendiente: <strong className="text-primary">{pendiente} un</strong></p>}
                   </div>
                 )
               })}
@@ -2513,8 +2545,8 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
           </div>
         </div>
 
-        {esRemitos && (
-          <div className="border-t border-white/10 bg-surface-container/30 p-4 lg:p-8">
+        {esRemitos && pedido.estado !== 'CANCELADO' && (
+          <div className="border-t border-white/10 bg-surface-container/30 px-4 py-5 lg:px-7 lg:py-6">
             {!entregaParcial && remitoVigente ? (
               <div className="md:flex md:items-center md:justify-between md:gap-6">
                 <div className="flex-1">
@@ -2543,6 +2575,10 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
             ) : (
               <div>
                 <RemitoNumerationSetup enabled={esRemitos} />
+                <div className="mb-4">
+                  <h2 className="font-body text-[17px] font-bold text-on-surface">Emitir remito</h2>
+                  {entregaDocumental && <p className="mt-1 font-body text-[12px] text-on-surface-variant">El stock ya fue descontado; emitir el remito no volverá a descontarlo.</p>}
+                </div>
                 {entregaParcial && (
                   <div className="mb-5 rounded-xl border border-primary/25 bg-primary/5 p-4">
                     <h2 className="font-body text-[13px] font-bold text-on-surface">Nueva entrega parcial</h2>
@@ -2559,7 +2595,7 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
                     </div>
                   </div>
                 )}
-                <h2 className="font-body text-[13px] font-bold tracking-wide text-on-surface-variant uppercase mb-3">Transporte</h2>
+                <h3 className="mb-3 font-body text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">Transporte</h3>
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-col md:flex-row md:items-start gap-3">
                     <TransportSelector
@@ -2682,120 +2718,69 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
       </BottomSheet>
 
       <BottomSheet
-        open={ampliacionOpen}
-        onClose={() => setAmpliacionOpen(false)}
-        title="Modificar pedido"
+        open={ajusteOpen}
+        onClose={() => setAjusteOpen(false)}
+        title="Ajustar pedido"
         desktop="modal"
         footer={
           <div className="flex flex-wrap md:justify-end gap-3 w-full">
-            <Button variant="outline" onClick={() => setAmpliacionOpen(false)} disabled={ampliacionMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Volver</Button>
-            <Button onClick={() => void guardarAmpliacion()} loading={ampliacionMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Confirmar ampliación</Button>
+            <Button variant="outline" onClick={() => setAjusteOpen(false)} disabled={ajusteMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Volver</Button>
+            <Button onClick={() => void guardarAjuste()} loading={ajusteMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Guardar ajuste</Button>
           </div>
         }
       >
         <div className="space-y-4 py-2">
           <p className="rounded-lg border border-primary/30 bg-primary/10 p-3 font-body text-[12px] leading-relaxed text-primary">
-            Sumá productos o cantidades al pedido confirmado. Solo se descuenta el adicional; si hay un remito vigente se anula para emitir uno actualizado.
-          </p>
-          {Object.entries(ampliacionCarrito).length > 0 && (
-            <div className="space-y-3">
-              <p className="font-body text-[12px] font-semibold uppercase tracking-wide text-on-surface-variant">A agregar</p>
-              {Object.entries(ampliacionCarrito).map(([productoId, line]) => {
-                const producto = ampliacionProductos[productoId]
-                if (!producto) return null
-                return (
-                  <div key={productoId} className="rounded-xl border border-white/10 bg-surface-container-high p-3">
-                    <div className="mb-3 flex items-center justify-between gap-3">
-                      <p className="min-w-0 truncate font-body text-[13px] font-semibold text-on-surface">{producto.nombre}</p>
-                      <button type="button" onClick={() => quitarAmpliacion(productoId)} className="shrink-0 font-body text-[11px] font-semibold text-error hover:underline">Quitar</button>
-                    </div>
-                    <QuantityStepper
-                      cajas={line.cajas}
-                      sueltos={line.sueltos}
-                      unidadesPorCaja={producto.unidadesPorCaja}
-                      onChange={(cajas, sueltos) => cambiarAmpliacion(productoId, cajas, sueltos)}
-                    />
-                  </div>
-                )
-              })}
-            </div>
-          )}
-          <div className="space-y-2">
-            <label htmlFor="buscar-producto-ampliacion" className="font-body text-[13px] font-medium text-on-surface">Buscar producto para sumar</label>
-            <input
-              id="buscar-producto-ampliacion"
-              value={ampliacionBusqueda}
-              onChange={(event) => setAmpliacionBusqueda(event.target.value)}
-              placeholder="Buscá un producto..."
-              className="input-field w-full text-[13px]"
-            />
-          </div>
-          {ampliacionBusqueda.trim().length > 0 && (
-            <div role="region" aria-label="Resultados para sumar" className="overflow-hidden rounded-xl border border-white/10 bg-surface-container-high">
-              {resultadosAmpliacion.length === 0 ? (
-                <p className="p-4 font-body text-[13px] text-on-surface-variant">No se encontraron productos.</p>
-              ) : resultadosAmpliacion.map((producto) => (
-                <div key={producto.id} className="flex items-center justify-between gap-3 border-b border-white/5 p-3 last:border-b-0">
-                  <div className="min-w-0">
-                    <p className="truncate font-body text-[13px] font-semibold text-on-surface">{producto.nombre}</p>
-                    <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">Disponible: {producto.disponible}</p>
-                  </div>
-                  <Button variant="outline" onClick={() => agregarProducto(producto)} className="h-8 shrink-0 px-3 text-[11px]">Agregar</Button>
-                </div>
-              ))}
-            </div>
-          )}
-          {ampliacionError && <p role="alert" className="font-body text-[12px] font-medium text-error">{ampliacionError}</p>}
-        </div>
-      </BottomSheet>
-
-      <BottomSheet
-        open={devolucionOpen}
-        onClose={() => setDevolucionOpen(false)}
-        title="Registrar devolución"
-        desktop="modal"
-        footer={
-          <div className="flex flex-wrap md:justify-end gap-3 w-full">
-            <Button variant="outline" onClick={() => setDevolucionOpen(false)} disabled={devolucionMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Volver</Button>
-            <Button onClick={() => void registrarDevolucion()} loading={devolucionMutation.isPending} className="flex-1 md:flex-none h-10 px-6">Reponer stock</Button>
-          </div>
-        }
-      >
-        <div className="space-y-4 py-2">
-          <p className="rounded-lg border border-primary/30 bg-primary/10 p-3 font-body text-[12px] leading-relaxed text-primary">
-            Las unidades se reingresarán automáticamente en los lotes desde los que se descontaron al confirmar el pedido.
+            Indicá la cantidad final de cada producto. Si la aumentás, se descuenta solo el adicional; si la bajás, se repone la diferencia en el lote original y se corrige el pedido.
           </p>
           <div className="space-y-3">
-            {itemsAgrupados.map((item: any) => {
-              const line = devolucionCarrito[item.productoId] ?? { cajas: 0, sueltos: 0 }
+            {Object.entries(ajusteCarrito).map(([productoId, line]) => {
+              const producto = ajusteProductos[productoId]
+              if (!producto) return null
+              const actual = itemsAgrupados.find((item: any) => item.productoId === productoId)?.cantidad ?? 0
               return (
-                <div key={item.id} className="rounded-xl border border-white/10 bg-surface-container-high p-3">
+                <div key={productoId} className="rounded-xl border border-white/10 bg-surface-container-high p-3">
                   <div className="flex items-center justify-between gap-3 mb-3">
-                    <p className="min-w-0 truncate font-body text-[13px] font-semibold text-on-surface">{item.producto.nombre}</p>
-                    <span className="shrink-0 font-body text-[11px] text-on-surface-variant">Confirmado: {item.cantidad} un</span>
+                    <p className="min-w-0 truncate font-body text-[13px] font-semibold text-on-surface">{producto.nombre}</p>
+                    <span className="shrink-0 font-body text-[11px] text-on-surface-variant">Actual: {actual} un</span>
                   </div>
                   <QuantityStepper
                     cajas={line.cajas}
                     sueltos={line.sueltos}
-                    unidadesPorCaja={item.producto.unidadesPorCaja}
-                    onChange={(cajas, sueltos) => setDevolucionCarrito((previous) => ({ ...previous, [item.productoId]: { cajas, sueltos } }))}
+                    unidadesPorCaja={producto.unidadesPorCaja}
+                    onChange={(cajas, sueltos) => cambiarAjuste(productoId, cajas, sueltos)}
                   />
+                  {actual === 0 && <button type="button" onClick={() => quitarAjuste(productoId)} className="mt-3 font-body text-[11px] font-semibold text-error hover:underline">Quitar del pedido</button>}
                 </div>
               )
             })}
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="motivo-devolucion-automation" className="font-body text-[13px] font-medium text-on-surface">Motivo <span className="text-error">*</span></label>
+            <label htmlFor="motivo-ajuste-automation" className="font-body text-[13px] font-medium text-on-surface">Motivo del ajuste <span className="text-on-surface-variant">(requerido al reducir)</span></label>
             <textarea
-              id="motivo-devolucion-automation"
-              value={motivoDevolucion}
-              onChange={(event) => setMotivoDevolucion(event.target.value)}
+              id="motivo-ajuste-automation"
+              value={motivoAjuste}
+              onChange={(event) => setMotivoAjuste(event.target.value)}
               rows={3}
-              placeholder="Ej.: mercadería devuelta por el cliente"
+              placeholder="Ej.: corrección de carga"
               className="input-field w-full text-[13px] min-h-[80px] py-2.5 resize-none"
             />
           </div>
-          {motivoDevolucionError && <p role="alert" className="font-body text-[12px] font-medium text-error">{motivoDevolucionError}</p>}
+          <div className="space-y-2">
+            <label htmlFor="buscar-producto-ajuste" className="font-body text-[13px] font-medium text-on-surface">Agregar producto al pedido</label>
+            <input id="buscar-producto-ajuste" value={ajusteBusqueda} onChange={(event) => setAjusteBusqueda(event.target.value)} placeholder="Buscá un producto..." className="input-field w-full text-[13px]" />
+          </div>
+          {ajusteBusqueda.trim().length > 0 && (
+            <div role="region" aria-label="Resultados para ajustar" className="overflow-hidden rounded-xl border border-white/10 bg-surface-container-high">
+              {resultadosAjuste.length === 0 ? <p className="p-4 font-body text-[13px] text-on-surface-variant">No se encontraron productos.</p> : resultadosAjuste.map((producto) => (
+                <div key={producto.id} className="flex items-center justify-between gap-3 border-b border-white/5 p-3 last:border-b-0">
+                  <div className="min-w-0"><p className="truncate font-body text-[13px] font-semibold text-on-surface">{producto.nombre}</p><p className="mt-0.5 font-body text-[11px] text-on-surface-variant">Disponible: {producto.disponible}</p></div>
+                  <Button variant="outline" onClick={() => agregarProducto(producto)} className="h-8 shrink-0 px-3 text-[11px]">Agregar</Button>
+                </div>
+              ))}
+            </div>
+          )}
+          {ajusteError && <p role="alert" className="font-body text-[12px] font-medium text-error">{ajusteError}</p>}
         </div>
       </BottomSheet>
       {remitoParaDescuento && disponibilidadDescuento && (
@@ -2809,6 +2794,24 @@ function AutomationPedidoDetail({ pedido }: { pedido: any }) {
           submitting={aprobarDescuentoRemitoMutation.isPending}
           onCancel={() => { setRemitoParaDescuento(null); setDisponibilidadDescuento(null) }}
           onConfirm={(selecciones) => void aprobarDescuento(selecciones)}
+        />
+      )}
+      {disponibilidadFaltantes && (
+        <LotAllocationSelector
+          key={disponibilidadFaltantes.fingerprint}
+          items={pedido.items.flatMap((item: PedidoItem) => {
+            const pendiente = Math.max(0, item.cantidad - item.cantidadEntregada)
+            return pendiente > 0 ? [{ id: item.id, productoId: item.productoId, nombre: item.producto.nombre, cantidad: pendiente }] : []
+          })}
+          disponibilidad={disponibilidadFaltantes}
+          mode="descuento"
+          submitting={completarFaltantesMutation.isPending}
+          errorMessage={errorFaltantes}
+          onRefresh={() => void abrirCompletarFaltantes()}
+          confirmLabel="Completar pedido y descontar stock"
+          processingLabel="Descontando stock..."
+          onCancel={() => setDisponibilidadFaltantes(null)}
+          onConfirm={(selecciones) => void completarFaltantes(selecciones)}
         />
       )}
     </div>

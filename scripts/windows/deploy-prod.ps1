@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     [string]$ConfigPath = 'C:\AleBet\config\production.env',
-    [string]$TaskName = 'LOGISTICA - Server'
+    [string]$TaskName = 'LOGISTICA - Server',
+    [string[]]$ClientAllow = @(),
+    [switch]$AllowFullClient,
+    [switch]$AllowSharedClientStyles
 )
 
 . (Join-Path $PSScriptRoot 'prod-common.ps1')
@@ -16,7 +19,6 @@ $logDirectory = Join-Path $RuntimeRoot 'logs'
 $stdoutPath = 'no creado'
 $stderrPath = 'no creado'
 $currentPid = 'no disponible'
-$startedByFallback = $false
 
 function Get-CurrentAleBetLogPaths {
     param([string]$Directory)
@@ -120,10 +122,39 @@ try {
     Assert-AleBetLoopbackDatabaseHost -HostName $databaseTarget.Host
     Assert-AleBetProductionBackupTarget -DatabaseName $databaseTarget.Database
     $env:GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE = Assert-AleBetExternalFile -Path $env:GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE -RepoRoot $repoRoot -Description 'el archivo de credenciales de Google Sheets'
+    if ($env:GOOGLE_SHEETS_OWNER_OAUTH_FILE) {
+        $env:GOOGLE_SHEETS_OWNER_OAUTH_FILE = Assert-AleBetExternalFile -Path $env:GOOGLE_SHEETS_OWNER_OAUTH_FILE -RepoRoot $repoRoot -Description 'la autorización del dueño de Google Sheets'
+    }
     $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction Stop
     Assert-AleBetServerTaskConfiguration -Task $task -StartScriptPath (Join-Path $PSScriptRoot 'start-prod.ps1') -ConfigPath $resolvedConfig
 
-    # Las migraciones se aplican antes de compilar o detener el servicio. Si la
+    if ($AllowFullClient -and $ClientAllow.Count -gt 0) {
+        throw 'Elegir ClientAllow o AllowFullClient, no ambos.'
+    }
+    if ($AllowSharedClientStyles -and $ClientAllow.Count -eq 0) {
+        throw 'AllowSharedClientStyles requiere ClientAllow.'
+    }
+    $clientPublishArgs = @()
+    if ($AllowFullClient) {
+        $clientPublishArgs = @('--all')
+    } elseif ($ClientAllow.Count -gt 0) {
+        foreach ($route in $ClientAllow) { $clientPublishArgs += @('--allow', $route) }
+        if ($AllowSharedClientStyles) { $clientPublishArgs += '--allow-shared-styles' }
+    } else {
+        $clientPublishArgs = @('--none')
+    }
+
+    $script:DeployStage = 'CLIENT PREFLIGHT'
+    Push-Location $repoRoot
+    try {
+        & npm.cmd --workspace @platform/client run build:static
+        if ($LASTEXITCODE -ne 0) { throw "La compilación candidata del cliente terminó con código $LASTEXITCODE." }
+    } finally { Pop-Location }
+    & node (Join-Path $repoRoot 'scripts\client-publish.mjs') @clientPublishArgs
+    if ($LASTEXITCODE -ne 0) { throw "El alcance del cliente fue rechazado antes de migrar la base." }
+
+    # Las migraciones se aplican después del preflight del cliente y antes de
+    # compilar el servidor o detener el servicio. Si la
     # estructura de datos no puede actualizarse, se corta el despliegue y la
     # instancia actual permanece intacta.
     $script:DeployStage = 'DATABASE MIGRATION'
@@ -139,6 +170,10 @@ try {
         & npm.cmd run build:prod
         if ($LASTEXITCODE -ne 0) { throw "npm run build:prod terminó con código $LASTEXITCODE." }
     } finally { Pop-Location }
+
+    $script:DeployStage = 'CLIENT BUILD CHECK'
+    & node (Join-Path $repoRoot 'scripts\client-publish.mjs') @clientPublishArgs
+    if ($LASTEXITCODE -ne 0) { throw "El alcance del cliente cambió después de compilar." }
 
     $script:DeployStage = 'CAPTURE EXISTING OWNERSHIP'
     Ensure-AleBetCurrentS4UOwnershipProof
@@ -160,29 +195,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "schtasks /Run falló para la tarea '$TaskName'." }
 
     $script:DeployStage = 'WAIT FOR HEALTH'
-    $health = Wait-AleBetHealth -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSeconds 30 -RequestTimeoutSeconds 2 -PollIntervalMilliseconds 500
+    # Task Scheduler can take longer than the usual boot window to hand off
+    # the supervised process; start the client publish only after that process
+    # has reached health, with enough margin for the observed cold-start delay.
+    $health = Wait-AleBetHealth -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSeconds 90 -RequestTimeoutSeconds 2 -PollIntervalMilliseconds 500
     if ($null -eq $health) {
-        $script:DeployStage = 'FALLBACK DIRECT START'
-        # A task can fail before it creates a PID/log (for example, an S4U
-        # launch problem). The deploy caller already owns this controlled
-        # restart, so retry through the same guarded start script only when
-        # it left neither a listener nor a live PID behind.
-        $fallbackListeners = @(Get-AleBetListeningConnections -Port 3000)
-        if ($fallbackListeners.Count -gt 0) {
-            $owners = @($fallbackListeners | Select-Object -ExpandProperty OwningProcess -Unique)
-            throw "La tarea dejó listener(s) en 3000 (PID(s): $($owners -join ', ')) sin health; no se iniciará un segundo servidor."
-        }
-        if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
-            [int]$fallbackPid = 0
-            $fallbackPidText = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-            if ([int]::TryParse($fallbackPidText, [ref]$fallbackPid) -and (Get-Process -Id $fallbackPid -ErrorAction SilentlyContinue)) {
-                throw "La tarea dejó el PID $fallbackPid sin health; no se iniciará un segundo servidor."
-            }
-        }
-        & (Join-Path $PSScriptRoot 'start-prod.ps1') -ConfigPath $resolvedConfig -RuntimeRoot $RuntimeRoot -StartupTimeoutSeconds 30
-        $startedByFallback = $true
-        $health = Wait-AleBetHealth -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSeconds 5 -RequestTimeoutSeconds 2 -PollIntervalMilliseconds 250
-        if ($null -eq $health) { throw 'El arranque por tarea y el arranque directo no lograron health 200 con base conectada.' }
+        throw "La tarea supervisora '$TaskName' no logró health 200; no se inició un proceso directo sin supervisión."
     }
     if (-not (Test-Path -LiteralPath $pidFile -PathType Leaf)) { throw "Health respondió pero falta el PID file $pidFile." }
     [int]$expectedPid = 0
@@ -210,26 +228,24 @@ try {
     if ($null -eq $stableHealth) { throw 'El health dejó de validar después de la ventana de estabilidad.' }
 
     $script:DeployStage = 'TASK RESULT'
-    if (-not $startedByFallback) {
-        $taskDeadline = [DateTime]::UtcNow.AddSeconds(15)
-        do {
-            $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction Stop
-            if ([string]$task.State -ne 'Running') { break }
-            Start-Sleep -Milliseconds 250
-        } while ([DateTime]::UtcNow -lt $taskDeadline)
-        if ([string]$task.State -eq 'Running') { throw "La tarea '$TaskName' sigue ejecutándose después del arranque." }
-        $taskInfo = Get-ScheduledTaskInfo -InputObject $task -ErrorAction Stop
-        if ([long]$taskInfo.LastTaskResult -ne 0) { throw "LastTaskResult de '$TaskName' es $($taskInfo.LastTaskResult), se esperaba 0." }
-        if ($taskInfo.LastRunTime.ToUniversalTime() -lt $taskRunStartedAt.AddSeconds(-2)) { throw "LastRunTime de '$TaskName' no corresponde a este arranque." }
-    }
-    if (-not $startedByFallback -and -not $stableCommandLineValidated) {
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction Stop
+    if ([string]$task.State -ne 'Running') { throw "La tarea supervisora '$TaskName' no permanece en ejecución (estado: $($task.State))." }
+    $taskInfo = Get-ScheduledTaskInfo -InputObject $task -ErrorAction Stop
+    if ($taskInfo.LastRunTime.ToUniversalTime() -lt $taskRunStartedAt.AddSeconds(-2)) { throw "LastRunTime de '$TaskName' no corresponde a este arranque." }
+    if (-not $stableCommandLineValidated) {
         # S4U puede ocultar Win32_Process.CommandLine fuera del proceso de tarea.
         # El owner proof lo escribió start-prod.exe al lanzar el PID con el
         # ejecutable y entryPath exactos; PID, ejecutable y hora de inicio se
         # vuelven a comparar con el proceso vivo. El task de esta ejecución,
-        # su acción/config exactas y LastTaskResult=0 completan la procedencia.
+        # su acción/config exactas y el estado Running completan la procedencia.
         $freshTask = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction Stop
         Assert-AleBetServerTaskConfiguration -Task $freshTask -StartScriptPath (Join-Path $PSScriptRoot 'start-prod.ps1') -ConfigPath $resolvedConfig
+    }
+
+    if ($ClientAllow.Count -gt 0 -or $AllowFullClient) {
+        $script:DeployStage = 'PUBLISH CLIENT'
+        & node (Join-Path $repoRoot 'scripts\client-publish.mjs') @clientPublishArgs --apply
+        if ($LASTEXITCODE -ne 0) { throw "La publicación del cliente terminó con código $LASTEXITCODE." }
     }
 
     $connections = @(Get-AleBetListeningConnections -Port 3000)
@@ -239,7 +255,6 @@ try {
     Write-Host "PID: $expectedPid"
     Write-Host 'Port: 3000'
     Write-Host 'Health: 200 / db connected'
-    if ($startedByFallback) { Write-Host 'Recovery: la tarea no inició; se recuperó con start-prod.ps1.' }
     Write-Host "Instances: $($connections.Count)"
     $logs = Get-CurrentAleBetLogPaths -Directory $logDirectory
     $stdoutPath = $logs.Stdout

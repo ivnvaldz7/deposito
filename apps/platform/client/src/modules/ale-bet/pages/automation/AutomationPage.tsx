@@ -4,11 +4,13 @@ import { toast } from '@/lib/toast'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/utils'
+import { findApproximateMatches, matchesApproximateSearch } from '@/lib/approximate-search'
 import { useAutomationAliases, useConfirmDraft, useCreateDraft, useDeleteAutomationAlias, useDraft, useUpdateDraft } from '../../queries/use-automation'
 import { useClientes, useCreateCliente, useProductos } from '../../queries'
 import { AutomationQuantityEditor } from '../../components/AutomationQuantityEditor'
 import type { Cliente, PedidoDisponibilidadStock } from '../../lib/api'
 import { LotAllocationSelector } from '../../components/LotAllocationSelector'
+import { ShippingLabelsDialog, type ShippingLabelOrder } from '../../components/ShippingLabelsDialog'
 import { clearAutomationWork, persistAutomationWork, readAutomationWork } from './automation-work-storage'
 
 
@@ -18,11 +20,12 @@ interface ConfirmDialogProps {
   mensaje: React.ReactNode
   accion: string
   loading: boolean
+  wide?: boolean
   onCancel: () => void
   onConfirm: () => void
 }
 
-function ConfirmDialog({ open, titulo, mensaje, accion, loading, onCancel, onConfirm }: ConfirmDialogProps) {
+function ConfirmDialog({ open, titulo, mensaje, accion, loading, wide = false, onCancel, onConfirm }: ConfirmDialogProps) {
   if (!open) return null
   return (
     <div
@@ -34,11 +37,11 @@ function ConfirmDialog({ open, titulo, mensaje, accion, loading, onCancel, onCon
         role="dialog"
         aria-modal="true"
         aria-label={titulo}
-        className="w-full max-w-sm rounded-xl border border-white/10 bg-surface-container-low p-5 animate-dialog-in"
+        className={cn("flex max-h-[90dvh] w-full flex-col rounded-xl border border-white/10 bg-surface-container-low p-5 animate-dialog-in", wide ? "max-w-xl" : "max-w-sm")}
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-[16px] font-bold text-on-surface">{titulo}</h2>
-        <div className="mt-2 font-body text-[13px] leading-relaxed text-on-surface-variant">{mensaje}</div>
+        <div className="mt-2 min-h-0 overflow-y-auto font-body text-[13px] leading-relaxed text-on-surface-variant">{mensaje}</div>
         <div className="mt-5 flex justify-end gap-3">
           <Button variant="outline" onClick={onCancel} disabled={loading}>
             Cancelar
@@ -167,6 +170,7 @@ export default function AutomationPage() {
   const [confirmOrderPrompt, setConfirmOrderPrompt] = useState(false)
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [lotSelectorOpen, setLotSelectorOpen] = useState(false)
+  const [shippingLabelOrder, setShippingLabelOrder] = useState<ShippingLabelOrder | null>(null)
   
   const idempotencyKeyRef = useRef<{ version: number; key: string } | null>(null)
 
@@ -418,13 +422,15 @@ export default function AutomationPage() {
         if (!idempotencyKeyRef.current || idempotencyKeyRef.current.version !== draft.version) {
           idempotencyKeyRef.current = { version: draft.version, key: newIdempotencyKey() }
         }
-        await confirmDraft.mutateAsync({
+        const confirmed = await confirmDraft.mutateAsync({
           id: draft.id,
           expectedVersion: draft.version,
           selecciones,
           transferencias,
           idempotencyKey: idempotencyKeyRef.current.key
         })
+        if (confirmed?.pedido) setShippingLabelOrder(confirmed.pedido)
+        setLotSelectorOpen(false)
         clearAutomationWork()
         setConfirmOrderPrompt(false)
       } catch (e) {
@@ -465,7 +471,6 @@ export default function AutomationPage() {
     }
 
     const canConfirm = draft.estado === 'READY' && Boolean(effectiveSnapshot.customerCandidate) && needsReviewLines.length === 0 && validLines.length > 0
-    const confirmTotalUnits = includedLines.reduce((acc: number, line: any) => acc + (line.quantity?.totalUnits ?? 0), 0)
     const lotSelectionItems = Array.from(validLines.reduce((items: Map<string, { id: string; productoId: string; nombre: string; cantidad: number }>, line: any) => {
       const product = line.productCandidate
       const quantity = line.quantity?.totalUnits ?? 0
@@ -506,7 +511,7 @@ export default function AutomationPage() {
                     className="w-full rounded-lg border border-white/10 bg-surface-container p-2 text-sm"
                   />
                   <div className="max-h-40 overflow-y-auto space-y-1">
-                    {clientes.filter(c => c.nombre.toLowerCase().includes(clienteSearch.toLowerCase())).slice(0, 5).map(c => (
+                    {findApproximateMatches(clientes, clienteSearch, (cliente) => cliente.nombre, 5).matches.map(c => (
                       <div key={c.id} className="cursor-pointer p-2 hover:bg-surface-variant rounded-md text-sm" onClick={() => void handleEditCustomer(c, rememberClientAlias)}>
                         {c.nombre}
                       </div>
@@ -559,12 +564,20 @@ export default function AutomationPage() {
                               type="search"
                               placeholder="Buscar producto para asignar..."
                               onChange={(e) => {
-                                const term = e.target.value.toLowerCase()
+                                const term = e.target.value
                                 const el = document.getElementById(`prod-search-${index}`)
                                 if (el) {
-                                  el.innerHTML = term ? productos.filter(p => p.nombre.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term)).slice(0, 5).map(p => 
-                                    `<div class="cursor-pointer p-2 hover:bg-surface-variant rounded-md text-sm" data-id="${p.id}">${p.nombre}</div>`
-                                  ).join('') : ''
+                                  const matches = term.trim() ? productos.filter(p => matchesApproximateSearch(`${p.nombre} ${p.sku}`, term)) : []
+                                  const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleUpperCase('es-AR')
+                                  const normalizedTerm = normalize(term.trim())
+                                  matches.sort((a, b) => Number(normalize(b.nombre).includes(normalizedTerm)) - Number(normalize(a.nombre).includes(normalizedTerm)))
+                                  el.replaceChildren(...matches.map(p => {
+                                    const option = document.createElement('div')
+                                    option.className = 'cursor-pointer p-2 hover:bg-surface-variant rounded-md text-sm'
+                                    option.dataset.id = p.id
+                                    option.textContent = p.nombre
+                                    return option
+                                  }))
                                 }
                               }}
                               className="w-full rounded-lg border border-white/10 bg-surface-container-high p-2 text-sm"
@@ -587,9 +600,11 @@ export default function AutomationPage() {
                                     },
                                   }
                                   setIsProcessing(true)
-                                  updateDraft.mutateAsync({
+                                  void updateDraft.mutateAsync({
                                     id: draft.id,
-                                    data: payload
+                                    data: payload,
+                                  }).then((result) => {
+                                    if (result?.aliasWarning) toast.warning(result.aliasWarning)
                                   }).catch(() => {
                                     toast.error('Error')
                                     refetchDraft()
@@ -765,6 +780,7 @@ export default function AutomationPage() {
           
       <ConfirmDialog
         open={confirmOrderPrompt}
+        wide
         titulo={confirmError ? "No se pudo confirmar el pedido" : "Confirmar pedido"}
         mensaje={
           confirmError ? (
@@ -776,10 +792,27 @@ export default function AutomationPage() {
             ) : (
               <div className="space-y-3">
                 <p>Al continuar elegirás los lotes. El stock de las unidades seleccionadas se descontará ahora; lo que falte quedará pendiente.</p>
-                <div className="bg-surface-container p-3 rounded border border-white/5 text-sm">
-                  <p className="font-semibold mb-1">{effectiveSnapshot.customerCandidate?.nombre ?? effectiveSnapshot.customerCandidateText ?? 'Cliente pendiente'}</p>
-                  <p>{includedLines.length} productos</p>
-                  <p>{confirmTotalUnits} unidades</p>
+                <div className="rounded-xl border border-white/10 bg-surface-container p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Cliente</p>
+                  <p className="mt-1 break-words text-base font-bold uppercase text-on-surface">{resolvedCustomer?.nombre ?? effectiveSnapshot.customerCandidate?.nombre ?? effectiveSnapshot.customerCandidateText ?? 'Cliente pendiente'}</p>
+                  <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Productos y lotes sugeridos</p>
+                  <ul className="mt-2 divide-y divide-white/10">
+                    {lotSelectionItems.map((item) => {
+                      const allocations = (lotAvailability?.allocations ?? []).filter((allocation: PedidoDisponibilidadStock['allocations'][number]) => allocation.itemPedidoId === item.id && allocation.cantidad > 0)
+                      const assigned = allocations.reduce((total: number, allocation: PedidoDisponibilidadStock['allocations'][number]) => total + allocation.cantidad, 0)
+                      return <li key={item.id} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-start">
+                        <span className="font-bold tabular-nums text-primary">{item.cantidad} un</span>
+                        <span className="break-words font-semibold text-on-surface">{item.nombre}</span>
+                        <span className="col-start-2 text-xs text-on-surface-variant sm:col-start-auto sm:text-right">
+                          {allocations.length > 0 ? allocations.map((allocation: PedidoDisponibilidadStock['allocations'][number]) => {
+                            const lot = lotAvailability?.lotes?.find((candidate: PedidoDisponibilidadStock['lotes'][number]) => candidate.itemPedidoId === item.id && candidate.loteId === allocation.loteId)
+                            return <span key={allocation.loteId} className="block">{lot ? `Lote ${lot.numero} · ${allocation.cantidad} un` : `${allocation.cantidad} un · lote a seleccionar`}</span>
+                          }) : <span>Lote a seleccionar</span>}
+                          {allocations.length > 0 && assigned < item.cantidad && <span className="block text-warning">{item.cantidad - assigned} un pendientes de lote</span>}
+                        </span>
+                      </li>
+                    })}
+                  </ul>
                 </div>
               </div>
             )
@@ -810,6 +843,13 @@ export default function AutomationPage() {
           confirmLabel={confirmError ? 'Reintentar' : undefined}
           onCancel={() => setLotSelectorOpen(false)}
           onConfirm={(selecciones) => void handleConfirm(selecciones, [])}
+        />
+      )}
+
+      {shippingLabelOrder && (
+        <ShippingLabelsDialog
+          order={shippingLabelOrder}
+          onClose={() => setShippingLabelOrder(null)}
         />
       )}
       

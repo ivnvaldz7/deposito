@@ -1,5 +1,5 @@
 import { calcularUnidades } from './constants'
-import type { Pedido, PedidoEstado } from './api'
+import type { Pedido, PedidoEstado, PedidoOrigen } from './api'
 
 export type RolAleBet = 'admin' | 'vendedor' | 'armador' | 'facturacion' | 'observador'
 
@@ -151,15 +151,15 @@ export function cantidadLinea(cajas: number, sueltos: number, unidadesPorCaja: n
   return calcularUnidades(cajas, sueltos, unidadesPorCaja)
 }
 
-export function pedidoClientePendiente(pedido: Pedido): boolean {
+export function pedidoClientePendiente(pedido: { cliente?: { estado?: string } }): boolean {
   return pedido.cliente?.estado === 'PENDIENTE_CLIENTE'
 }
 
-export function esArmadorAsignado(pedido: Pedido, userId: string): boolean {
+export function esArmadorAsignado(pedido: { armadorId: string | null }, userId: string): boolean {
   return pedido.armadorId === userId
 }
 
-export function esPedidoAutomation(pedido: Pedido): boolean {
+export function esPedidoAutomation(pedido: { origen: PedidoOrigen }): boolean {
   return pedido.origen === 'AUTOMATION'
 }
 

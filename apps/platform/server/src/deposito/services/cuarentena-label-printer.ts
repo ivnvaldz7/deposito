@@ -2,9 +2,13 @@ import { existsSync } from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
 
-const DEFAULT_TEMPLATE_PATH = 'C:\\AleBet\\labels\\CUARENTENA.lbx'
+const DEFAULT_TEMPLATE_PATH = 'C:\\AleBet\\labels\\CUARENTENA-v2.lbx'
+const DEFAULT_COMPACT_TEMPLATE_PATH = 'C:\\AleBet\\labels\\CUARENTENA-v2-compact.lbx'
 const DEFAULT_PRINTER_NAME = 'Brother QL-800'
 const MAX_COPIES = 100
+const NORMAL_PRODUCT_MAX_LINES = 3
+const COMPACT_PRODUCT_MAX_LINES = 4
+const PRODUCT_LINE_MAX_CHARACTERS = 31
 const PROCESS_TIMEOUT_MS = 30_000
 const MAX_OUTPUT_BYTES = 16 * 1024
 
@@ -24,6 +28,7 @@ export interface CuarentenaLabelInput {
 
 interface PrintRuntimeConfig {
   templatePath: string
+  compactTemplatePath: string
   printerName: string
   scriptPath: string
 }
@@ -31,8 +36,47 @@ interface PrintRuntimeConfig {
 export function getCuarentenaLabelRuntimeConfig(env: NodeJS.ProcessEnv = process.env): PrintRuntimeConfig {
   return {
     templatePath: env.BROTHER_CUARENTENA_TEMPLATE_PATH?.trim() || DEFAULT_TEMPLATE_PATH,
+    compactTemplatePath: env.BROTHER_CUARENTENA_COMPACT_TEMPLATE_PATH?.trim() || DEFAULT_COMPACT_TEMPLATE_PATH,
     printerName: env.BROTHER_CUARENTENA_PRINTER?.trim() || DEFAULT_PRINTER_NAME,
     scriptPath: path.resolve(process.cwd(), 'scripts', 'windows', 'print-cuarentena-label.ps1'),
+  }
+}
+
+function wrapProductForLabel(producto: string): string[] {
+  const words = producto.trim().split(/\s+/)
+  const lines: string[] = []
+  let currentLine = ''
+
+  for (const word of words) {
+    if (word.length > PRODUCT_LINE_MAX_CHARACTERS) {
+      if (currentLine) lines.push(currentLine)
+      lines.push(word)
+      currentLine = ''
+      continue
+    }
+
+    const nextLine = currentLine ? `${currentLine} ${word}` : word
+    if (nextLine.length > PRODUCT_LINE_MAX_CHARACTERS) {
+      lines.push(currentLine)
+      currentLine = word
+      continue
+    }
+    currentLine = nextLine
+  }
+
+  if (currentLine) lines.push(currentLine)
+  return lines
+}
+
+function getTemplateForProduct(producto: string, config: PrintRuntimeConfig): { templatePath: string; productText: string } {
+  const productLines = wrapProductForLabel(producto)
+  if (productLines.length > COMPACT_PRODUCT_MAX_LINES) {
+    throw new CuarentenaLabelPrinterError('El nombre del producto no entra en la etiqueta de cuarentena actual. Acortá su denominación operativa sin perder el lote ni la fecha.', 400)
+  }
+
+  return {
+    templatePath: productLines.length > NORMAL_PRODUCT_MAX_LINES ? config.compactTemplatePath : config.templatePath,
+    productText: productLines.join('\r\n'),
   }
 }
 
@@ -49,12 +93,13 @@ function validateInput(input: CuarentenaLabelInput): void {
 }
 
 export function buildCuarentenaPrintArgs(input: CuarentenaLabelInput, config: PrintRuntimeConfig): string[] {
+  const template = getTemplateForProduct(input.producto, config)
   return [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', config.scriptPath,
-    '-TemplatePath', config.templatePath,
+    '-TemplatePath', template.templatePath,
     '-PrinterName', config.printerName,
-    '-Producto', `ETIQUETA ${input.producto}`,
+    '-Producto', template.productText,
     '-Lote', input.lote,
     '-Fecha', input.fechaIngreso,
     '-Copies', String(input.copias),

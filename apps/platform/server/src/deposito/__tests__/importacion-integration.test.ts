@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
       create: vi.fn(),
       update: vi.fn(),
     },
+    inventarioFrasco: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     auditoriaCatalogoProducto: {
       create: vi.fn(),
       createMany: vi.fn(),
@@ -132,7 +133,7 @@ describe('Importación Legacy - Integración Real con Servicio', () => {
     expect(firstCall.data.estado).toBe('PENDIENTE_REVISION')
     expect(firstCall.data.presentacion).toBeNull()
 
-    // 3. Activate (should fail because presentacion is missing)
+    // Frasco packaging belongs to inventory, not the catalog presentation.
     mocks.prisma.depositoProducto.findUnique.mockResolvedValue({
       id: 'prod-1',
       codigo: 'ENV006',
@@ -142,11 +143,13 @@ describe('Importación Legacy - Integración Real con Servicio', () => {
       mercadosHabilitados: [],
     })
 
+    mocks.prisma.depositoProducto.update.mockResolvedValue({ id: 'prod-1', categoria: 'frasco', nombreCompleto: 'BIDON 1 L', presentacion: null, mercadosHabilitados: [], estado: 'ACTIVO' })
     const activateRes = await request(app)
       .post('/api/productos/prod-1/activar')
       .set('x-test-role', 'encargado')
 
-    expect(activateRes.status).toBe(400)
-    expect(activateRes.body.message).toContain('presentación')
+    expect(activateRes.status).toBe(200)
+    expect(activateRes.body.estado).toBe('ACTIVO')
+    expect(mocks.prisma.inventarioFrasco.createMany).toHaveBeenCalledWith(expect.objectContaining({ data: [expect.objectContaining({ unidadesPorCaja: 1, cantidadCajas: 0, unidadesSueltas: 0, total: 0 })] }))
   })
 })

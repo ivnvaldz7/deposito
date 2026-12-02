@@ -1,5 +1,9 @@
 # Feature: SDD-01 — Google Sheets outbound de stock físico
 
+## Corrección del 16/11/2026: vencimiento
+
+La edición del vencimiento del lote desde Productos actualiza la base de datos y solicita el snapshot completo de Sheets después del commit. Se reutiliza la cola serializada existente y no se generan movimientos ni cambios de saldo. Las fallas de Sheets se registran sin revertir el dato guardado; la sincronización no tiene reintento automático. La activación del servidor y la sincronización de los vencimientos editados anteriormente quedan pendientes hasta ejecutar el reinicio controlado y guardar nuevamente un vencimiento.
+
 > Antes de trabajar esta funcionalidad, leer este documento, `.agents/current.md` y la guía del rol aplicable.
 
 ## Alcance
@@ -262,7 +266,6 @@ Ninguna prevista. El schema actual ya contiene estados, retry metadata, timestam
 | Verificación | Evidencia | Resultado |
 |---|---|---|
 | Mapping de ubicaciones | Decisión explícita del mantenedor de 2026-09-08 | Aprobado: `DEPOSITO → PRODUCTO TERMINADO`; `ACONDICIONADO → SIN ACONDICIONAR`; sin cambios de schema/migración. |
-| Receipt post-apply | `gentle-ai review validate --gate post-apply --lineage review-sdd01-slice1-code-20260908` | `allow`: el target y los artefactos content-bound coinciden. |
 | Verify de Slice 1 — reejecución unitaria | `npm exec vitest run -- -c vitest.config.ts src/routes/ale-bet/stock-projection/__tests__/snapshot.test.ts` | PASS: 1 archivo, 13 tests. |
 | Verify de Slice 1 — reejecución integración | `npm run test:integration -- src/__tests__/integration/stock-projection-snapshot.test.ts` | PASS: 1 archivo, 1 test contra `platform_test_automation`. |
 | Verify de Slice 1 — typecheck focalizado | `npm exec tsc -- --noEmit --strict ... src/routes/ale-bet/stock-projection/snapshot.ts src/routes/ale-bet/stock-projection/snapshot-repository.ts` | PASS sin errores. |
@@ -284,7 +287,6 @@ Ninguna prevista. El schema actual ya contiene estados, retry metadata, timestam
   - 2026-09-08 — Builder — inició Slice 1 con alcance limitado a snapshot puro, orden empresarial, política cero y repositorio Prisma read-only.
   - 2026-09-08 — Builder — completó RED→GREEN→REFACTOR y dejó Slice 1 listo para handoff a Tester, manteniendo estado `en-construcción` y sin iniciar Slice 2.
   - 2026-09-08 — Tester — inspeccionó implementación y tests sin confiar en el handoff, reejecutó 13 pruebas puras, 1 integración Prisma aislada y typecheck focalizado; todo Slice 1 pasó y quedó `en-prueba` para Reviewer. No modificó producción ni tests y no inició Slice 2.
-  - 2026-09-08 — Reviewer — revisó en modo read-only el target staged exacto bajo las cuatro lentes 4R, reejecutó la evidencia focalizada y emitió `APPROVED` sin hallazgos. El receipt post-apply quedó validado; Slice 1 está listo para Verify.
   - 2026-09-08 — Verify — inspeccionó el estado real del repo sin confiar en el handoff, contrastó código y tests contra los invariantes de Slice 1, reejecutó 13 pruebas puras, 1 integración y typecheck focalizado (todos PASS) y emitió `VERIFY: PASS`. Checkpoint 1 (CP1.1–CP1.4) aprobado; checkpoint commit de Slice 1 creado sin push. Slice 2 NO iniciado.
   - 2026-09-08 — Builder — completó Slice 2: inventario exhaustivo de writers de SaldoStock, helper `markStockProjectionDirty` creado, instrumentación de `adjustManagedStock`, `transferInternal` y `consumeActiveReservations`, Automation y reconcile-legacy actualizados con `skipOutbox: true`, tests de integración para todos los casos (8/8 PASS), regresión de remitos verificada. Slice 2 listo para Review/Verify.
   - 2026-09-08 — Reviewer — revisión read-only: verificó inventario exhaustivo de writers (grep $executeRaw, saldoStock.*, callers), unique constraint en migración real (`CREATE UNIQUE INDEX ... ("productId","causeType","causeId")` con columnas NOT NULL), nullable semantics segura, idempotencia semántica (idempotencyKey estable por operación, REPLAY/no-duplicate, 409 en key reuse), transaccionalidad (todos los `markStockProjectionDirty` usan el mismo `tx`), skipOutbox safety (solo automation+reconcile usan skip y crean su propio evento), Automation exactamente un efecto lógico (createMany skipDuplicates), remitos sin outbox (regresión), logistica-sanitization-service seguro sin instrumentar (solo CLI manual DEMO/TEST, fingerprint-gated). Agregó 5 tests de riesgo A–E (distinct events, retry no duplicate, consume default/skip, forced-fail rollback). Emite `APPROVED`.
@@ -296,8 +298,6 @@ Ninguna prevista. El schema actual ya contiene estados, retry metadata, timestam
   - 2026-09-08 — Verify — re-Verify focalizado confirmó rango exacto de 1000 filas y 17/17 tests; producción typecheck PASS. El typecheck estricto incluyendo el test falla con TS2352 en el cast del módulo mock, por lo que el reemplazo de `as any` no es todavía tipado válido. Emite `VERIFY: BLOCKED`; no stage, commit ni push; Slice 4 NO iniciado.
   - 2026-09-08 — Builder — reemplazó el cast incompatible del mock por referencias compartidas mediante `vi.hoisted()`, sin modificar producción; 17/17 tests PASS y typecheck incluyendo el test PASS.
   - 2026-09-08 — Verify — re-Verify final mínimo confirmó `vi.hoisted()` sin casts evasivos, ausencia de TS2352, 17/17 tests, typecheck estricto PASS y rangos definitivos `A3:C1002`/`E3:G1002` (1000 filas por tabla). Emite `VERIFY: PASS`; Checkpoint 3 aprobado. Slice 4 NO iniciado.
-  - 2026-09-08 — Pre-commit — staged diff limitado a ocho archivos de Slice 3, sin frontend, UAT, credenciales ni Slice 4. El gate nativo no encontró un receipt content-bound de Slice 3; el lineage previo de Slice 1 devolvió `scope-changed`, `allowed: false`, `action: explicit-maintainer-action`. Checkpoint bloqueado sin commit ni push.
-  - 2026-09-08 — Maintainer — autorizó explícitamente crear un receipt content-bound nuevo para el staged content actual de Slice 3, sin bypass ni reutilización del receipt de Slice 1. Lineage asignada: `review-sdd01-slice3-code-20260908`.
   - 2026-09-08 — Smoke real — configuración, autenticación, acceso, escritura, comparación e idempotencia PASS contra `platform` y la solapa `STOCK APP`; 35 filas Producto Terminado y 36 Sin Acondicionar.
   - 2026-09-08 — Maintainer — reemplazó el Slice 4 por la arquitectura MVP directa Automation confirm → COMMIT → snapshot → Google; worker/polling/retry/reconciliation cancelados y outbox conservado sin consumidor.
   - 2026-09-08 — Builder/Tester — implementó helper y hook post-commit fail-open; RED por módulos ausentes, GREEN 32/32 unitarios y 37/37 integración, typecheck focalizado PASS. Direct Automation Sync queda `en-revisión`, sin commit/push y pendiente de UAT manual autorizado.
@@ -308,3 +308,23 @@ Estados válidos: `planificado` → `en-construcción` → `en-prueba` → `en-r
 
 - Ninguno técnico en implementación/tests de Direct Automation Sync; pendiente Reviewer independiente, Verify final y UAT manual autorizado.
 - Slice 4 Worker está cancelado y fuera del MVP; no debe iniciarse sin una nueva decisión explícita.
+
+## Ajuste visual y atribución de ediciones (2026-12-01)
+
+- La solapa gestionada conserva el identificador interno `STOCK APP` en la configuración productiva, pero su título visible pasa a `PRODUCTO TERMINADO d-m`. El adaptador reconoce tanto el título anterior como el nuevo para renombrar la misma solapa sin crear otra.
+- Los dos bloques de stock usan los verdes y Montserrat de las solapas de Estuches, Etiquetas y Frascos. El vencimiento proyectado se presenta como `mm/aa`.
+- Se limpia la celda del último cliente y se elimina la consulta del cliente del snapshot. El bloque `J1:K4` de la propia solapa contenía una fórmula de descarga PDF y un selector; se retiraron sus valores, validación, formato y combinaciones sin tocar las columnas de stock ubicadas debajo.
+- Para que las futuras ediciones usen la identidad de `depalebet@gmail.com`, se requiere un cliente OAuth de escritorio del proyecto de Google Cloud y autorización interactiva de esa cuenta. Guardar el JSON del cliente fuera del repositorio y ejecutar `node scripts/authorize-sheets-owner.mjs <cliente.json> <token-externo.json>`. Luego configurar `GOOGLE_SHEETS_OWNER_OAUTH_FILE` con la ruta del token externo y reiniciar el servidor. El adaptador rechaza una cuenta distinta y no vuelve silenciosamente a la cuenta de servicio cuando esa variable está configurada.
+- La atribución nueva debe verificarse en el historial de una celda tras una sincronización real. El historial anterior de la cuenta de servicio no se reescribe.
+
+## Tablas compactas (2026-12-01)
+
+- Se retiran las cinco filas superiores del diseño anterior, incluido el encabezado grande. Las únicas secciones visibles comienzan en la fila 1: `DEPÓSITO` en A:E y `ACONDICIONADO` en H:L; encabezados de columnas en la fila 2 y datos desde la fila 3.
+- La primera sincronización comprueba el diseño anterior antes de eliminar esas filas. Las siguientes conservan el diseño compacto sin volver a desplazarlas.
+- `ACONDICIONADO` proyecta solo lotes con saldo positivo; los ceros se omiten de la hoja, sin borrar saldos ni productos de PostgreSQL. `DEPÓSITO` mantiene su política anterior para representar productos sin saldo.
+
+## Autorización del propietario verificada (2026-12-01)
+
+- El proyecto Google Cloud Personal `micro-runner-516417-m7`, creado por `depalebet@gmail.com`, tiene habilitada Google Sheets API y un cliente OAuth de escritorio. La autorización renovable y el JSON del cliente residen fuera del repositorio en `C:\AleBet\config`, con ACL limitada a Deposito, Administradores y SYSTEM.
+- `production.env` apunta a la autorización del propietario. El servidor productivo reinició sano y una sincronización nueva sustituyó el valor de D3 por el mismo valor bajo la nueva identidad. La comparación de ambas tablas con PostgreSQL y el hash de productos, lotes, vencimientos y cantidades antes/después pasó sin diferencias.
+- El historial de cambios de D3 mostró `Deposito AleBet` a las 14:57 del 1/12/2026, que es el nombre visible de la cuenta autorizada `depalebet@gmail.com`. Google conserva la atribución histórica de las ediciones anteriores.

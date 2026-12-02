@@ -1,5 +1,9 @@
 import type { Prisma } from '@platform/db'
 
+export const visibleEnOperacion = {
+  auditorias: { none: { accion: 'PEDIDO_ANULADO_POR_CARGA_ERRONEA' } },
+} satisfies Prisma.PedidoWhereInput
+
 /**
  * The active Automation document queue.  Both Dashboard and Pedidos consume
  * this predicate so a completed delivery cannot be presented as pending only
@@ -12,6 +16,11 @@ export function automationDocumentTrayWhere(): Prisma.PedidoWhereInput {
       {
         descuentoPorRemito: true,
         estado: { in: ['APROBADO', 'PENDIENTE_PRODUCCION', 'PENDIENTE_PARCIAL', 'PREPARADO'] },
+      },
+      {
+        descuentoPorRemito: true,
+        estado: 'DESPACHADO',
+        remitos: { none: {} },
       },
       {
         descuentoPorRemito: false,

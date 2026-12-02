@@ -19,6 +19,10 @@ deposito/
 
 ## 2. Relación entre Componentes
 
+### Publicación del cliente por sección
+
+Las pantallas se importan de forma diferida, pero comparten la entrada, la navegación y los estilos generales. La compilación del cliente genera una candidata en `.tmp/client-release-candidate` y no reemplaza automáticamente `apps/platform/client/dist`. El manifiesto de Vite permite comparar cada módulo de la candidata con el que está servido. Un inventario SHA compara además todos los archivos públicos, que Vite deja fuera del manifiesto. `scripts/client-publish.mjs` exige declarar las rutas autorizadas y bloquea diferencias en otras pantallas, CSS global o recursos públicos antes de publicar. La publicación integral desde `deploy-prod.ps1` es explícita. Ver `docs/features/DEPOSITO-DASHBOARD-PUBLICACION-AISLADA.md`.
+
 ```
 ┌─────────────────────────────────────────────────────┐
 │                   platform/client                    │

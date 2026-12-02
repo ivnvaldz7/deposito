@@ -2,7 +2,7 @@ import { useState, useEffect, Fragment } from 'react'
 import { ChevronDown, ChevronUp, FileDown } from 'lucide-react'
 import { useStockOverview } from '../queries'
 import { aleBetApi, type Producto } from '../lib/api'
-import { matchesFunctionalProductSearch } from '../lib/logistics-display'
+import { StockProductSearch, matchesStockProduct } from '../components/StockProductSearch'
 
 function LotesInline({ producto }: { producto: Producto }) {
   const lotes = producto.lotes || []
@@ -43,6 +43,7 @@ function LotesInline({ producto }: { producto: Producto }) {
 export default function StockPage() {
   const { data, isLoading, error } = useStockOverview()
   const [search, setSearch] = useState('')
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [isMobile, setIsMobile] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -80,7 +81,7 @@ export default function StockPage() {
   if (isLoading) return <p className="font-body text-sm text-on-surface-variant">Cargando stock...</p>
   if (error || !data) return <p className="font-body text-sm text-error">{error instanceof Error ? error.message : 'Error al cargar stock'}</p>
 
-  const filtered = data.productos.filter((p) => matchesFunctionalProductSearch(p, search))
+  const filtered = data.productos.filter((p) => selectedProductId ? p.id === selectedProductId : matchesStockProduct(p, search))
 
   return (
     <div className="space-y-6">
@@ -95,13 +96,7 @@ export default function StockPage() {
         </button>
       </div>
 
-      <input
-        type="text"
-        placeholder="Buscar producto..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="input-field w-full max-w-sm"
-      />
+      <StockProductSearch productos={data.productos} placeholder="Buscar producto..." value={search} onChange={(value) => { setSearch(value); setSelectedProductId(null) }} onSelect={(product) => { setSearch(product.nombre); setSelectedProductId(product.id); setExpandedRow(product.id) }} />
 
       <div className="bg-surface-container-high rounded-xl overflow-hidden" data-testid="stock-table">
         {filtered.length === 0 ? (

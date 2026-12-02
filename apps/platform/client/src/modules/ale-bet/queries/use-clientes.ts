@@ -1,16 +1,18 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { aleBetApi } from '../lib/api'
 import type { ClienteUpdateInput } from '../lib/api'
+import { pedidosKeys } from './use-pedidos'
+import { dashboardKeys } from './use-dashboard'
 
 export const clientesKeys = {
   all: ['ale-bet', 'clientes'] as const,
-  list: () => [...clientesKeys.all, 'list'] as const,
+  list: (incluirInactivos = false) => [...clientesKeys.all, 'list', incluirInactivos] as const,
 }
 
-export function useClientes() {
+export function useClientes(incluirInactivos = false) {
   return useQuery({
-    queryKey: clientesKeys.list(),
-    queryFn: () => aleBetApi.clientes.list(),
+    queryKey: clientesKeys.list(incluirInactivos),
+    queryFn: () => aleBetApi.clientes.list(incluirInactivos),
   })
 }
 
@@ -28,6 +30,13 @@ export function useUpdateCliente() {
   return useMutation({
     mutationFn: ({ id, ...data }: { id: string } & ClienteUpdateInput) =>
       aleBetApi.clientes.update(id, data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: clientesKeys.all }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: clientesKeys.all })
+      // Pedido, dashboard y etiquetas consumen `pedido.cliente`. Al refrescar
+      // estas consultas, una corrección de datos se refleja en todos los
+      // pedidos asociados sin duplicar información del cliente.
+      qc.invalidateQueries({ queryKey: pedidosKeys.all })
+      qc.invalidateQueries({ queryKey: dashboardKeys.all })
+    },
   })
 }

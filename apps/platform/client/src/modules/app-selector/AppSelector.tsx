@@ -1,31 +1,46 @@
+import type { PointerEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Package, ClipboardList, Shield, ArrowRight } from 'lucide-react'
+import { Forklift, PackageCheck, UsersRound, Shield, ArrowUpRight, type LucideIcon } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { useAppStore } from '@/stores/app-store'
-import { cn } from '@/lib/utils'
+import './AppSelector.css'
 
 interface AppInfo {
   name: string
   desc: string
-  icon: React.ComponentType<{ size?: number; className?: string }>
+  icon: LucideIcon
 }
 
 const APP_LABELS: Record<string, AppInfo> = {
   deposito: {
     name: 'Depósito',
     desc: 'Stock, insumos y producción',
-    icon: Package,
+    icon: Forklift,
   },
   'ale-bet': {
     name: 'Logística',
     desc: 'Pedidos, armado y despacho',
-    icon: ClipboardList,
+    icon: PackageCheck,
   },
   admin: {
-    name: 'Admin',
+    name: 'Administración',
     desc: 'Usuarios y permisos',
-    icon: Shield,
+    icon: UsersRound,
   },
+}
+
+function trackPointer(event: PointerEvent<HTMLButtonElement>) {
+  if (event.pointerType !== 'mouse' || !window.matchMedia('(any-hover: hover) and (prefers-reduced-motion: no-preference)').matches) return
+
+  const card = event.currentTarget
+  const bounds = card.getBoundingClientRect()
+  card.style.setProperty('--pointer-x', String((event.clientX - bounds.left) / bounds.width))
+  card.style.setProperty('--pointer-y', String((event.clientY - bounds.top) / bounds.height))
+  card.dataset.tracking = 'true'
+}
+
+function stopTracking(event: PointerEvent<HTMLButtonElement>) {
+  delete event.currentTarget.dataset.tracking
 }
 
 function EmptyState() {
@@ -51,13 +66,9 @@ export default function AppSelector() {
   const user = useAuthStore((s) => s.user)
   const setLastApp = useAppStore((s) => s.setLastApp)
 
-  const activeAppIds = Object.entries(user?.apps ?? {})
-    .filter(([_, access]) => access.activo)
-    .map(([appId]) => appId)
-
-  if (user?.isPlatformAdmin && !activeAppIds.includes('admin')) {
-    activeAppIds.push('admin')
-  }
+  const activeAppIds = Object.keys(APP_LABELS).filter((appId) =>
+    user?.apps?.[appId]?.activo || (appId === 'admin' && user?.isPlatformAdmin),
+  )
 
   if (activeAppIds.length === 0) {
     return <EmptyState />
@@ -69,80 +80,33 @@ export default function AppSelector() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-surface-lowest">
-      {/* Ambient decorative gradients */}
-      <div className="pointer-events-none absolute -inset-40 opacity-30">
-        <div className="absolute right-1/4 top-1/4 h-96 w-96 rounded-full bg-primary/10 blur-[120px]" />
-        <div className="absolute bottom-1/4 left-1/4 h-80 w-80 rounded-full bg-primary/5 blur-[100px]" />
-      </div>
-
-      <div className="relative w-full max-w-md px-6 py-12 animate-fade-in">
-        {/* Header */}
-        <div className="mb-10 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl bg-primary-container">
-            <Package size={24} className="text-on-primary-container" />
-          </div>
-          <h1 className="mb-1 text-2xl font-bold tracking-tight text-on-surface">
-            Plataforma
-          </h1>
-          <p className="font-body text-sm text-on-surface-variant">
-            Seleccioná una aplicación
-          </p>
-        </div>
-
-        {/* App cards */}
-        <div className="space-y-4">
-          {activeAppIds.map((appId, index) => {
-            const info = APP_LABELS[appId]
-            if (!info) return null
-
-            const Icon = info.icon
-
+    <main className="app-selector">
+      <div className="app-selector__frame">
+        <header className="app-selector__brand">
+          <span className="app-selector__logo" aria-hidden="true" />
+          Plataforma
+        </header>
+        <h1>Aplicaciones</h1>
+        <div className="app-selector__grid">
+          {activeAppIds.map((appId) => {
+            const { name, desc, icon: Icon } = APP_LABELS[appId]
             return (
               <button
-                key={appId}
-                type="button"
+                key={appId} type="button" className="app-selector__card" data-app={appId}
+                onPointerMove={trackPointer} onPointerLeave={stopTracking} onPointerCancel={stopTracking}
                 onClick={() => handleSelect(appId)}
-                className={cn(
-                  'group relative w-full overflow-hidden rounded-xl text-left transition-all duration-200',
-                  'bg-surface-container border border-white/10 shadow-float',
-                  'hover:border-primary/20',
-                  'scale-hover',
-                  'animate-slide-up',
-                )}
-                style={{ animationDelay: `${index * 80}ms` }}
               >
-                {/* Left accent gradient bar */}
-                <div className="absolute left-0 top-0 h-full w-[3px] bg-gradient-to-b from-primary to-primary-dim opacity-60" />
-
-                <div className="relative flex items-start gap-4 p-5">
-                  {/* Icon container */}
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-surface-container-high group-hover:bg-primary-container/30 transition-colors">
-                    <Icon size={22} className="text-primary group-hover:text-on-primary-container transition-colors" />
-                  </div>
-
-                  {/* Text content */}
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-base font-semibold text-on-surface group-hover:text-primary transition-colors">
-                      {info.name}
-                    </h2>
-                    {info.desc && (
-                      <p className="mt-0.5 font-body text-sm text-on-surface-variant">
-                        {info.desc}
-                      </p>
-                    )}
-
-                    <span className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-primary/80 group-hover:text-primary transition-colors">
-                      Ingresar
-                      <ArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" />
-                    </span>
-                  </div>
-                </div>
+                <span className="app-selector__copy">
+                  <strong>{name}</strong>
+                  <span>{desc}</span>
+                </span>
+                <Icon className="app-selector__symbol" aria-hidden="true" strokeWidth={1.25} />
+                <span className="app-selector__arrow" aria-hidden="true"><ArrowUpRight size={16} /></span>
               </button>
             )
           })}
         </div>
       </div>
-    </div>
+    </main>
   )
 }

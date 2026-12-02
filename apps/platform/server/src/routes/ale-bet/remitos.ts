@@ -8,7 +8,7 @@ import { acquireIdempotencyRecord, calculateFingerprint, completeIdempotencyReco
 import { canEmitRemito, canReadRemitoPdf } from './order-workflow'
 import { renderRemitoPdf } from './remito-pdf'
 import { RemitoConfigurationConflict, takeNextRemitoNumber } from './remito-config-service'
-import { getOrderAvailability, transferInternal } from './inventory-service'
+import { getOrderAvailability, InventoryConflictError, transferInternal } from './inventory-service'
 import { consumeActiveReservations, reserveSelectedLots, StockConflictError } from './reservas-service'
 import { syncStockProjectionAfterCommit } from './stock-projection/direct-sync'
 
@@ -20,6 +20,23 @@ const discountSchema = z.object({
   expectedVersion: z.number().int().positive(),
   transferencias: z.array(z.object({ productoId: z.string().min(1), loteId: z.string().min(1), origen: z.literal('ACONDICIONADO'), destino: z.literal('DEPOSITO'), cantidad: z.number().int().positive() })).default([]),
   selecciones: z.array(z.object({ itemPedidoId: z.string().min(1), productoId: z.string().min(1), loteId: z.string().min(1), cantidad: z.number().int().positive() })).min(1),
+})
+const completeMissingSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  fingerprint: z.string().length(64),
+  transferencias: discountSchema.shape.transferencias,
+  selecciones: discountSchema.shape.selecciones,
+})
+
+router.get('/:id/faltantes-disponibilidad', requirePermission('ale-bet', 'pedidos.dispatch'), async (req, res) => {
+  if (!canApproveDiscount(req.user as JwtPayload)) { res.status(403).json({ error: 'Solo Encargado o Admin puede completar los faltantes' }); return }
+  try {
+    const pedido = await prisma.pedido.findUnique({ where: { id: String(req.params.id) }, include: { items: true } })
+    if (!pedido || pedido.origen !== 'AUTOMATION' || pedido.estado !== 'PENDIENTE_PARCIAL') { res.status(409).json({ error: 'El pedido no tiene faltantes para completar' }); return }
+    const pendientes = pedido.items.filter((item) => item.cantidad > item.cantidadEntregada).map((item) => ({ id: item.id, productoId: item.productoId, cantidad: item.cantidad - item.cantidadEntregada }))
+    if (pendientes.length === 0) { res.status(409).json({ error: 'El pedido no tiene faltantes para completar' }); return }
+    res.json(await prisma.$transaction((tx) => getOrderAvailability(tx, pedido, pendientes)))
+  } catch (error) { res.status(409).json({ error: error instanceof Error ? error.message : 'No se pudo consultar la disponibilidad' }) }
 })
 
 function json(value: unknown): Prisma.InputJsonValue { return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue }
@@ -41,7 +58,15 @@ async function emitRemito(user: JwtPayload, pedidoId: string, payload: z.infer<t
     const pedido = await tx.pedido.findUnique({ where: { id: pedidoId }, include: { cliente: true, items: { include: { producto: true } } } })
     if (!pedido) throw new Error('NOT_FOUND')
     if (pedido.version !== payload.expectedVersion) throw new Error('VERSION_CONFLICT')
-    if (!canEmitRemito(pedido.estado)) throw new Error('STATE_CONFLICT')
+    const documental = pedido.origen === 'AUTOMATION' && pedido.descuentoPorRemito && pedido.estado === 'DESPACHADO'
+    if (documental) {
+      const priorRemito = await tx.remito.findFirst({ where: { pedidoId: pedido.id, estado: 'VIGENTE' }, select: { id: true } })
+      if (priorRemito || pedido.items.length === 0 || pedido.items.some((item) => item.cantidadEntregada !== item.cantidad)) throw new Error('STATE_CONFLICT')
+      const movimientos = await tx.movimientoStock.groupBy({ by: ['productoId'], where: { pedidoId: pedido.id, tipo: { in: ['SALIDA_PEDIDO', 'DEVOLUCION_PEDIDO'] } }, _sum: { cantidad: true } })
+      const descontado = new Map(movimientos.map((movimiento) => [movimiento.productoId, -(movimiento._sum.cantidad ?? 0)]))
+      const requested = consolidate(pedido.items)
+      if (requested.some((item) => (descontado.get(item.productoId) ?? 0) < item.cantidad)) throw new Error('STOCK_EVIDENCE_MISSING')
+    } else if (!canEmitRemito(pedido.estado)) throw new Error('STATE_CONFLICT')
     const transportistaId = payload.transportistaId ?? (!payload.transporteOcasional ? pedido.cliente.transportistaPredeterminadoId : undefined)
     const transportista = transportistaId ? await tx.transportista.findUnique({ where: { id: transportistaId } }) : null
     if (transportistaId && (!transportista || !transportista.activo)) throw new Error('TRANSPORTISTA_CONFLICT')
@@ -53,7 +78,7 @@ async function emitRemito(user: JwtPayload, pedidoId: string, payload: z.infer<t
       ? { nombre: 'ENTREGA DIRECTA AL CLIENTE', direccion: clientAddress }
       : undefined)
     if (!transporte) throw new Error('TRANSPORTE_OR_CLIENT_ADDRESS_REQUIRED')
-    const partial = pedido.origen === 'AUTOMATION' && pedido.descuentoPorRemito
+    const partial = pedido.origen === 'AUTOMATION' && pedido.descuentoPorRemito && !documental
     let selectedItems = pedido.items.map((item) => ({ productoId: item.productoId, cantidad: item.cantidad, nombre: item.producto.nombre }))
     if (partial) {
       const requested = consolidate(payload.items ?? [])
@@ -65,17 +90,17 @@ async function emitRemito(user: JwtPayload, pedidoId: string, payload: z.infer<t
         if (request.cantidad > pending) throw new Error('ITEM_EXCEEDS_PENDING')
         return { productoId: request.productoId, cantidad: request.cantidad, nombre: item.producto.nombre }
       })
-    } else {
+    } else if (!documental) {
       await tx.remito.updateMany({ where: { pedidoId: pedido.id, estado: 'VIGENTE' }, data: { estado: 'INVALIDADO', invalidadoAt: new Date(), invalidadoPor: user.sub, motivoInvalidacion: 'Reemitido' } })
     }
     const documentNumber = await takeNextRemitoNumber(tx)
-    const created = await tx.remito.create({ data: { pedidoId: pedido.id, numero: documentNumber.numero, transportistaId: transportista?.id, transporteNombre: transporte.nombre, transporteDireccion: transporte.direccion, clienteSnapshot: json(pedido.cliente), transporteSnapshot: json(transporte), itemsSnapshot: json(selectedItems), caiSnapshot: json(documentNumber.caiSnapshot), createdBy: user.sub } })
+    const created = await tx.remito.create({ data: { pedidoId: pedido.id, numero: documentNumber.numero, transportistaId: transportista?.id, transporteNombre: transporte.nombre, transporteDireccion: transporte.direccion, clienteSnapshot: json(pedido.cliente), transporteSnapshot: json(transporte), itemsSnapshot: json(selectedItems), caiSnapshot: json(documentNumber.caiSnapshot), ...(documental ? { descuentoAprobadoAt: new Date(), descuentoAprobadoPor: user.sub } : {}), createdBy: user.sub } })
     if (partial) {
       for (const item of selectedItems) await tx.itemPedido.updateMany({ where: { pedidoId: pedido.id, productoId: item.productoId }, data: { cantidadEntregada: { increment: item.cantidad } } })
       const remaining = pedido.items.some((item) => item.cantidadEntregada + (selectedItems.find((selected) => selected.productoId === item.productoId)?.cantidad ?? 0) < item.cantidad)
       await tx.pedido.update({ where: { id: pedido.id }, data: { estado: remaining ? 'PENDIENTE_PARCIAL' : 'PREPARADO', version: { increment: 1 } } })
     } else await tx.pedido.update({ where: { id: pedido.id }, data: { version: { increment: 1 } } })
-    await tx.pedidoAuditoria.create({ data: { pedidoId: pedido.id, actorId: user.sub, accion: partial ? 'REMITO_PARCIAL_EMITIDO' : 'REMITO_EMITIDO', nuevo: json({ remitoId: created.id, numero: created.numero, items: selectedItems }) } })
+    await tx.pedidoAuditoria.create({ data: { pedidoId: pedido.id, actorId: user.sub, accion: documental ? 'REMITO_EMITIDO_STOCK_YA_DESCONTADO' : partial ? 'REMITO_PARCIAL_EMITIDO' : 'REMITO_EMITIDO', nuevo: json({ remitoId: created.id, numero: created.numero, items: selectedItems }) } })
     return created
   }
   if (!key) return { body: await prisma.$transaction(work), replayed: false }
@@ -102,6 +127,7 @@ router.post('/:id/remitos', requirePermission('ale-bet', 'remitos.create'), asyn
     const message = error instanceof Error ? error.message : ''
     if (message === 'NOT_FOUND') { res.status(404).json({ error: 'Pedido no encontrado' }); return }
     if (message === 'VERSION_CONFLICT') { res.status(409).json({ error: 'La versión del pedido cambió; actualizá antes de reintentar' }); return }
+    if (message === 'STOCK_EVIDENCE_MISSING') { res.status(409).json({ error: 'No se pudo verificar el descuento previo de todos los productos; revisá los movimientos antes de emitir.' }); return }
     if (message === 'STATE_CONFLICT') { res.status(409).json({ error: 'El pedido no está disponible para emitir remito' }); return }
     if (message === 'ITEMS_REQUIRED') { res.status(400).json({ error: 'Seleccioná al menos un producto para esta entrega' }); return }
     if (message === 'ITEM_NOT_IN_ORDER') { res.status(400).json({ error: 'Uno de los productos no pertenece al pedido' }); return }
@@ -207,6 +233,57 @@ router.post('/:id/remitos/:remitoId/aprobar-descuento', requirePermission('ale-b
     if (error instanceof StockConflictError || message === 'VERSION_CONFLICT' || message === 'ALREADY_APPROVED' || message === 'INCOMPLETE_SELECTION' || message === 'STALE_TRANSFERS') { res.status(409).json({ error: error instanceof Error && error.name === 'StockConflictError' ? error.message : 'La disponibilidad cambió; actualizá y volvé a seleccionar los lotes' }); return }
     if (message === 'INVALID_SELECTION' || message === 'INVALID_SNAPSHOT') { res.status(400).json({ error: 'La selección no corresponde a los productos de este remito' }); return }
     if (message === 'NOT_FOUND') { res.status(404).json({ error: 'Remito parcial no encontrado' }); return }
+    throw error
+  }
+})
+
+router.post('/:id/completar-faltantes', requirePermission('ale-bet', 'pedidos.dispatch'), async (req, res) => {
+  const parsed = completeMissingSchema.safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ error: 'Selección de lotes inválida', details: parsed.error.flatten() }); return }
+  const user = req.user as JwtPayload
+  if (!canApproveDiscount(user)) { res.status(403).json({ error: 'Solo Encargado o Admin puede aprobar el descuento de stock' }); return }
+  try {
+    const pedidoId = String(req.params.id)
+    const scope = 'ale-bet.pedido.completar-faltantes'
+    const key = getSingleIdempotencyKey(req.rawHeaders)
+    if (!key) { res.status(400).json({ error: 'Idempotency-Key es requerido' }); return }
+    const fingerprint = calculateFingerprint(req.method, scope, pedidoId, parsed.data)
+    const result = await prisma.$transaction(async (tx) => {
+      const acquired = await acquireIdempotencyRecord(tx, user.sub, scope, key, fingerprint)
+      if (acquired.type === 'REPLAY') return { replayed: true, body: acquired.body }
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "ale_bet"."Pedido" WHERE id = ${pedidoId} FOR UPDATE`)
+      const pedido = await tx.pedido.findUnique({ where: { id: pedidoId }, include: { items: { include: { producto: true } } } })
+      if (!pedido || pedido.origen !== 'AUTOMATION' || !pedido.descuentoPorRemito || pedido.estado !== 'PENDIENTE_PARCIAL') throw new Error('STATE_CONFLICT')
+      if (pedido.version !== parsed.data.expectedVersion) throw new Error('VERSION_CONFLICT')
+      const descuentosPendientes = await tx.remito.count({ where: { pedidoId, estado: 'VIGENTE', descuentoAprobadoAt: null } })
+      if (descuentosPendientes > 0) throw new Error('STATE_CONFLICT')
+      const pending = pedido.items.filter((item) => item.cantidad - item.cantidadEntregada > 0)
+      if (pending.length === 0) throw new Error('NOTHING_PENDING')
+      const activeReservations = await tx.reservaStock.count({ where: { pedidoId, estado: 'ACTIVA' } })
+      if (activeReservations > 0) throw new Error('ACTIVE_RESERVATIONS_CONFLICT')
+      const availability = await getOrderAvailability(tx, pedido, pending.map((item) => ({ id: item.id, productoId: item.productoId, cantidad: item.cantidad - item.cantidadEntregada })))
+      if (availability.status === 'INSUFICIENTE') throw new Error('INSUFFICIENT_STOCK')
+      if (parsed.data.fingerprint !== availability.fingerprint) throw new Error('STALE_SELECTION')
+      const allowedTransfers = new Map(availability.transferencias.map((item) => [`${item.productoId}:${item.loteId}`, item.cantidad]))
+      const requestedTransfers = new Map(parsed.data.transferencias.map((item) => [`${item.productoId}:${item.loteId}`, item.cantidad]))
+      if (allowedTransfers.size !== requestedTransfers.size || [...allowedTransfers].some(([key, quantity]) => requestedTransfers.get(key) !== quantity)) throw new Error('STALE_SELECTION')
+      for (const transfer of parsed.data.transferencias) await transferInternal(tx, { actorId: user.sub, ...transfer, idempotencyKey: `completar-faltantes:${pedidoId}:${pedido.version}:${transfer.loteId}` })
+      await reserveSelectedLots(tx, pedidoId, pending.map((item) => ({ id: item.id, productoId: item.productoId, cantidad: item.cantidad - item.cantidadEntregada })), parsed.data.selecciones)
+      await consumeActiveReservations(tx, pedidoId, user.sub)
+      for (const item of pending) await tx.itemPedido.update({ where: { id: item.id }, data: { cantidadEntregada: item.cantidad, completado: true } })
+      const updated = await tx.pedido.update({ where: { id: pedidoId }, data: { estado: 'DESPACHADO', despachadoAt: new Date(), version: { increment: 1 } }, include: { cliente: true, items: { include: { producto: true } }, remitos: true } })
+      await tx.pedidoAuditoria.create({ data: { pedidoId, actorId: user.sub, accion: 'PEDIDO_FALTANTES_DESPACHADOS', anterior: { estado: pedido.estado, version: pedido.version }, nuevo: { estado: updated.estado, items: pending.map((item) => ({ itemPedidoId: item.id, productoId: item.productoId, cantidad: item.cantidad - item.cantidadEntregada })), selecciones: parsed.data.selecciones, sinRemito: true } } })
+      await completeIdempotencyRecord(tx, acquired.id, 200, toPersistableResponseBody(updated))
+      return { replayed: false, body: updated }
+    }, { maxWait: 5000, timeout: 20000 })
+    if (result.replayed) res.setHeader('Idempotency-Replayed', 'true')
+    await syncStockProjectionAfterCommit({ logger: console })
+    res.json(result.body)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (error instanceof StockConflictError || error instanceof InventoryConflictError || message === 'VERSION_CONFLICT' || message === 'STATE_CONFLICT' || message === 'INSUFFICIENT_STOCK' || message === 'STALE_SELECTION' || message === 'NOTHING_PENDING' || message === 'ACTIVE_RESERVATIONS_CONFLICT') { res.status(409).json({ error: message === 'INSUFFICIENT_STOCK' ? 'No hay stock suficiente para completar todos los faltantes' : message === 'ACTIVE_RESERVATIONS_CONFLICT' ? 'El pedido conserva reservas de stock activas; revisá esas reservas antes de completar los faltantes' : 'El pedido o la disponibilidad cambió; actualizá e intentá nuevamente' }); return }
+    if (message === 'INVALID_SELECTION') { res.status(400).json({ error: 'La selección de lotes no corresponde a los faltantes del pedido' }); return }
+    if (typeof error === 'object' && error !== null && 'status' in error && (error.status === 400 || error.status === 409) && 'message' in error && typeof error.message === 'string') { res.status(error.status).json({ error: error.message }); return }
     throw error
   }
 })

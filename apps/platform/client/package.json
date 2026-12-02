@@ -6,12 +6,12 @@
   "scripts": {
     "dev": "vite --port 5176",
     "dev:uat": "vite --host 0.0.0.0 --port 5177 --strictPort",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && npm run build:static",
     "build:static": "vite build",
     "preview": "vite preview --port 4176",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

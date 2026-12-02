@@ -17,6 +17,17 @@ function formatIngresoDate(value: Date): string {
   return `${day}/${month}/${year}`
 }
 
+function getPrintableProductName(categoria: string, productoNombre: string): string {
+  const typeLabel: Record<string, string> = {
+    droga: 'MATERIA PRIMA',
+    estuche: 'ESTUCHE',
+    etiqueta: 'ETIQUETA',
+    frasco: 'FRASCO',
+    material_empaque: 'MATERIAL DE EMPAQUE',
+  }
+  return `${typeLabel[categoria] ?? 'INSUMO'}: ${productoNombre}`
+}
+
 router.post('/cuarentena', authenticate, requirePermission('deposito', 'ingresos.create'), async (req: Request, res: Response): Promise<void> => {
   const parsed = printCuarentenaSchema.safeParse(req.body)
   if (!parsed.success) {
@@ -34,7 +45,7 @@ router.post('/cuarentena', authenticate, requirePermission('deposito', 'ingresos
       return
     }
     await printCuarentenaLabel({
-      producto: item.productoNombre,
+      producto: getPrintableProductName(item.categoria, item.productoNombre),
       lote: item.lote,
       fechaIngreso: formatIngresoDate(item.acta.fecha),
       copias: parsed.data.copias,

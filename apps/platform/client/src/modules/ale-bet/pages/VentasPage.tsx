@@ -7,7 +7,7 @@ import { toast } from '@/lib/toast'
 import { aleBetApi, type Cliente, type ProductoAgregado, type ReporteVentas } from '../lib/api'
 import { useClientes, useVentas } from '../queries'
 import { usePermission } from '@/lib/permissions'
-import { generarExcelVentas } from '../lib/ventas-excel'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 
 // Module-private Spanish month names: deterministic and testable (no Intl month formatting).
@@ -68,13 +68,10 @@ function ClienteCombobox({
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return clientes
-    return clientes.filter(
-      (c) => c.nombre.toLowerCase().includes(q) || (c.cuit ?? '').toLowerCase().includes(q),
-    )
-  }, [clientes, query])
+  const filtered = useMemo(
+    () => findApproximateMatches(clientes, query, (cliente) => `${cliente.nombre} ${cliente.cuit ?? ''}`).matches,
+    [clientes, query],
+  )
 
   return (
     <div className="relative w-full md:w-[400px]" ref={ref}>
@@ -271,6 +268,7 @@ export default function VentasPage() {
     try {
       // Allow a small tick for the UI to update the button text
       await new Promise(resolve => setTimeout(resolve, 50))
+      const { generarExcelVentas } = await import('../lib/ventas-excel')
       await generarExcelVentas(cliente, reporte)
       toast.success('Excel generado correctamente.')
     } catch (err) {

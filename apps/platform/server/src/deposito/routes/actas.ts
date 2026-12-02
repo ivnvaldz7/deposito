@@ -1,3 +1,4 @@
+import { normalizeDrugLot } from '../services/droga-inventory-service'
 import { Router, Request, Response } from 'express'
 import { z } from 'zod'
 import { CondicionEmbalaje, Mercado } from '@platform/db'
@@ -10,7 +11,33 @@ import { generarLote } from '../lib/lote-generator'
 import { resolveCanonicalProductName } from '../lib/producto-catalogo'
 import { resolveUniqueFrascoCandidate } from './shared/frasco-inventory-resolution'
 
+import { corregirLoteActa, ActaLotConflict } from '../services/corregir-lote-acta'
+import { getSingleIdempotencyKey, calculateFingerprint, acquireIdempotencyRecord, completeIdempotencyRecord, toPersistableResponseBody } from '../../utils/idempotency'
+
 const router = Router()
+const corregirLoteSchema = z.object({ loteAnterior: z.string().trim().min(1).max(60), loteNuevo: z.string().trim().min(1).max(60).transform(normalizeDrugLot), motivo: z.string().trim().min(5).max(500) })
+router.post('/:id/items/:itemId/corregir-lote', authenticate, requirePermission('deposito', 'actas.items.distribute'), async (req, res) => {
+  const parsed = corregirLoteSchema.safeParse(req.body)
+  if (!parsed.success) { res.status(400).json({ message: 'Revisá los lotes y el motivo.' }); return }
+  const key = getSingleIdempotencyKey(req.rawHeaders)
+  if (!key) { res.status(400).json({ message: 'Idempotency-Key requerido' }); return }
+  const actaId = String(req.params.id), itemId = String(req.params.itemId)
+  const actorId = req.depositoUser!.id
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const record = await acquireIdempotencyRecord(tx, actorId, 'actas.corregir-lote', key, calculateFingerprint('POST', 'actas.corregir-lote', itemId, parsed.data))
+      if (record.type === 'REPLAY') return record.body
+      const item = await corregirLoteActa(tx, { ...parsed.data, actaId, itemId, actorId })
+      const response = toPersistableResponseBody(item)
+      await completeIdempotencyRecord(tx, record.id, 200, response)
+      return response
+    }, { timeout: 15000 })
+    res.json(result)
+  } catch (error) {
+    if (error instanceof ActaLotConflict) { res.status(409).json({ message: error.message }); return }
+    throw error
+  }
+})
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -323,6 +350,7 @@ router.post(
 
     try {
       const { item: updatedItem, acta: updatedActa } = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM deposito.acta_items WHERE id = ${itemId} FOR UPDATE`
         // 1. Fetch item y validar que pertenece al acta
         const item = await tx.actaItem.findUnique({ where: { id: itemId } })
         if (!item || item.actaId !== actaId) {

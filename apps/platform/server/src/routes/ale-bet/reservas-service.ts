@@ -279,7 +279,7 @@ export async function consumeActiveReservations(
   }
 }
 
-type ReturnItemInput = Array<{ productoId: string; cantidad: number }>
+type ReturnItemInput = Array<{ productoId: string; cantidad: number; itemPedidoId?: string }>
 
 /**
  * Re-enters returned units in the same lots and stock locations from which
@@ -339,9 +339,15 @@ export async function returnConsumedReservations(
   }
 
   const returnedProductIds = new Set<string>()
-  for (const [productoId, requested] of [...requestedByProduct.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-    let remaining = requested
-    const reservations = reservationsByProduct.get(productoId) ?? []
+  for (const requestedItem of [...items].sort((left, right) => {
+    const productComparison = left.productoId.localeCompare(right.productoId)
+    return productComparison !== 0 ? productComparison : (left.itemPedidoId ?? '').localeCompare(right.itemPedidoId ?? '')
+  })) {
+    const { productoId } = requestedItem
+    let remaining = requestedItem.cantidad
+    const reservations = (reservationsByProduct.get(productoId) ?? []).filter((reservation) =>
+      !requestedItem.itemPedidoId || reservation.itemPedidoId === requestedItem.itemPedidoId,
+    )
     for (const reservation of reservations) {
       const returnable = reservation.cantidad - (returnedByReservation.get(reservation.id) ?? 0)
       if (returnable <= 0) continue

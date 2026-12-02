@@ -46,5 +46,6 @@ export async function readStockProjectionSource(
 export async function buildCurrentStockProjectionSnapshot(
   prisma: StockProjectionReadClient,
 ): Promise<StockProjectionSnapshot> {
-  return buildStockProjectionSnapshot(await readStockProjectionSource(prisma), new Date())
+  const source = await readStockProjectionSource(prisma)
+  return buildStockProjectionSnapshot(source, new Date())
 }

@@ -2,10 +2,11 @@ import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestApp } from './helpers/create-test-app'
 
-const { transaction, findUnique, update, create } = vi.hoisted(() => ({
+const { transaction, findUnique, update, delete: deleteInventory, create } = vi.hoisted(() => ({
   transaction: vi.fn(),
   findUnique: vi.fn(),
   update: vi.fn(),
+  delete: vi.fn(),
   create: vi.fn(),
 }))
 
@@ -28,7 +29,7 @@ describe('PATCH /api/deposito/drogas/:inventarioId/cantidad', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     transaction.mockImplementation(async (callback) => callback({
-      inventarioDroga: { findUnique, update },
+      inventarioDroga: { findUnique, update, delete: deleteInventory },
       movimiento: { create },
     }))
   })
@@ -58,5 +59,20 @@ describe('PATCH /api/deposito/drogas/:inventarioId/cantidad', () => {
 
     expect(response.status).toBe(400)
     expect(transaction).not.toHaveBeenCalled()
+  })
+
+  it('deletes an exhausted opening balance while retaining its audit movement', async () => {
+    findUnique.mockResolvedValue({ id: lotId, productoId: 'product-1', nombre: 'VITAMINA A', lote: 'APERTURA', cantidad: 25 })
+    deleteInventory.mockResolvedValue({ id: lotId, cantidad: 25 })
+    create.mockResolvedValue({ id: 'movement-1' })
+
+    const response = await request(app)
+      .patch(`/api/deposito/drogas/${lotId}/cantidad`)
+      .send({ cantidad: 0, motivo: 'Apertura agotada' })
+
+    expect(response.status).toBe(200)
+    expect(deleteInventory).toHaveBeenCalledWith({ where: { id: lotId } })
+    expect(update).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ lote: 'APERTURA', cantidad: -25 }) })
   })
 })

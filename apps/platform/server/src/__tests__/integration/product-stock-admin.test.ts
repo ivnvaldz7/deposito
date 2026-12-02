@@ -324,6 +324,38 @@ describe('PRODUCTOS stock administration', () => {
     expect(reference).toMatchObject({ origen: { productoId: data.producto.id, loteId: sourceLot.id }, destino: { productoId: target.id, loteId: targetLot.id }, rule: { label: 'Equino' } })
   })
 
+  it('reconciles a linked destination lot when the source expiration was updated after an earlier transfer', async () => {
+    const data = await fixture()
+    const target = await prisma.producto.create({ data: { nombre: 'Producto VACAS', sku: 'SKU-VACAS', unidadesPorCaja: 24 } })
+    const sourceLot = await prisma.lote.create({
+      data: { numero: 'EN0131', productoId: data.producto.id, fechaVencimiento: new Date('2027-09-01T15:00:00.000Z') },
+    })
+    const derivedLot = await prisma.lote.create({
+      data: { numero: 'EN0131', productoId: target.id, derivedFromLoteId: sourceLot.id },
+    })
+    await prisma.saldoStock.create({ data: { productoId: data.producto.id, loteId: sourceLot.id, ubicacionId: data.acondicionado.id, cantidad: 72 } })
+    const rule = await prisma.productoTransferRule.create({
+      data: { sourceProductId: data.producto.id, targetProductId: target.id, label: 'Vacas', tipo: TipoReglaTransferenciaProducto.PRESENTATION },
+    })
+
+    const response = await request(app)
+      .post('/api/ale-bet/stock/transferencias')
+      .set('Authorization', auth('admin'))
+      .set('Idempotency-Key', 'presentation-reconcile-expiration')
+      .send({ productoId: data.producto.id, loteId: sourceLot.id, origen: 'ACONDICIONADO', destino: 'DEPOSITO', cantidad: 72, transferRuleId: rule.id })
+
+    expect(response.status).toBe(201)
+    expect(response.body.targetLoteId).toBe(derivedLot.id)
+    expect(await prisma.lote.findUniqueOrThrow({ where: { id: derivedLot.id } })).toMatchObject({
+      numero: sourceLot.numero,
+      derivedFromLoteId: sourceLot.id,
+      fechaVencimiento: sourceLot.fechaVencimiento,
+    })
+    expect(await prisma.saldoStock.findUniqueOrThrow({ where: { productoId_loteId_ubicacionId: { productoId: data.producto.id, loteId: sourceLot.id, ubicacionId: data.acondicionado.id } } })).toMatchObject({ cantidad: 0 })
+    expect(await prisma.saldoStock.findUniqueOrThrow({ where: { productoId_loteId_ubicacionId: { productoId: target.id, loteId: derivedLot.id, ubicacionId: data.deposito.id } } })).toMatchObject({ cantidad: 72 })
+    expect(await prisma.lote.count({ where: { productoId: target.id, numero: sourceLot.numero } })).toBe(1)
+  })
+
   it('transfers every configured AMINOÁCIDOS presentation and preserves derived-lot identity', async () => {
     const data = await fixture()
     const amino50 = await prisma.producto.create({ data: { nombre: 'AMINOÁCIDOS 50 ML', sku: 'AMINO-50-BASE', unidadesPorCaja: 40 } })
@@ -591,4 +623,65 @@ describe('PRODUCTOS stock administration', () => {
     })
     expect(saldo?.cantidad).toBe(750)
   })
+  it('preserves production receipts, idempotent replay and audited recounts from the published server', async () => {
+    const data = await fixture()
+    const body = { mes: '2026-11', lineas: [{ productoId: data.producto.id, numero: 'PR001', prevista: 120, real: 100 }] }
+    const first = await request(app).post('/api/ale-bet/productos/produccion/altas').set('Authorization', auth('admin')).set('Idempotency-Key', 'production-opening').send(body).expect(201)
+    const replay = await request(app).post('/api/ale-bet/productos/produccion/altas').set('Authorization', auth('admin')).set('Idempotency-Key', 'production-opening').send(body).expect(201)
+    expect(replay.body).toEqual(first.body)
+    const id = first.body.lotes[0].id as string
+    const original = await request(app).get(`/api/ale-bet/productos/produccion/lotes/${id}`).set('Authorization', auth('admin')).expect(200)
+    expect(original.body.produccion).toMatchObject({ real: 100, prevista: 120, ubicacion: 'ACONDICIONADO' })
+    await request(app).post(`/api/ale-bet/productos/produccion/lotes/${id}/recuento`).set('Authorization', auth('admin')).set('Idempotency-Key', 'production-recount').send({ anterior: 100, real: 95, motivo: 'Conteo físico' }).expect(200)
+    const result = await request(app).get(`/api/ale-bet/productos/produccion/lotes/${id}`).set('Authorization', auth('admin')).expect(200)
+    expect(result.body.produccion.real).toBe(95)
+    expect(await prisma.movimientoStock.count({ where: { loteId: id } })).toBe(2)
+    await request(app).post(`/api/ale-bet/productos/produccion/lotes/${id}/recuento`).set('Authorization', auth('admin')).set('Idempotency-Key', 'stale-recount').send({ anterior: 100, real: 90, motivo: 'Conteo viejo' }).expect(409)
+    await request(app).post('/api/ale-bet/productos/produccion/altas').set('Authorization', auth('vendedor')).set('Idempotency-Key', 'denied-production').send(body).expect(403)
+  })
+
+  it('serializes simultaneous equivalent customer names and CUIT without duplicate rows', async () => {
+    const responses = await Promise.all([
+      request(app).post('/api/ale-bet/clientes').set('Authorization', auth('admin')).send({ nombre: 'Clínica del Sur S.A.', cuit: '20123456789' }),
+      request(app).post('/api/ale-bet/clientes').set('Authorization', auth('admin')).send({ nombre: 'Clinica del Sur', cuit: '20-12345678-9' }),
+    ])
+    expect(responses.map(r => r.status).sort()).toEqual([201, 409])
+    expect(await prisma.cliente.count()).toBe(1)
+  })
+
+  it.each([
+    { identity: 'nombre', client: { nombre: 'Clínica del Sur S.A.' }, manualClient: { nombre: 'Clinica del Sur' } },
+    { identity: 'CUIT', client: { nombre: 'Veterinaria Norte', cuit: '20123456789' }, manualClient: { nombre: 'Veterinaria Sur', cuit: '20-12345678-9' } },
+  ])('prevents duplicate $identity across Clientes and a concurrent manual remito', async ({ identity, client, manualClient }) => {
+    const data = await fixture()
+    await prisma.configuracionRemito.create({ data: {
+      id: 'DEFAULT', puntoVenta: '00001', proximoCorrelativo: 100,
+      cai: '52166218186464', caiVencimiento: new Date('2027-04-17T00:00:00.000Z'),
+    } })
+    const manualBody = { clienteNuevo: { ...manualClient, direccion: 'Calle de prueba 123' }, items: [{ productoId: data.producto.id, cantidad: 1 }] }
+    const [clientResponse, manualResponse] = await Promise.all([
+      request(app).post('/api/ale-bet/clientes').set('Authorization', auth('admin')).send(client),
+      request(app).post('/api/ale-bet/remitos/manuales').set('Authorization', auth('admin'))
+        .set('Idempotency-Key', `cross-source-${identity}`).send(manualBody),
+    ])
+    expect([clientResponse.status, manualResponse.status].sort()).toEqual([201, 409])
+    const documents = manualResponse.status === 201 ? 1 : 0
+    expect(await prisma.cliente.count()).toBe(1)
+    expect(await prisma.pedido.count()).toBe(documents)
+    expect(await prisma.remito.count()).toBe(documents)
+    expect((await prisma.configuracionRemito.findUniqueOrThrow({ where: { id: 'DEFAULT' } })).proximoCorrelativo).toBe(100 + documents)
+    expect(await prisma.movimientoStock.count()).toBe(0)
+    expect(await prisma.reservaStock.count()).toBe(0)
+
+    // Once either entry point won, both must reject another equivalent client
+    // without leaving orphan documents or consuming another document number.
+    await request(app).post('/api/ale-bet/clientes').set('Authorization', auth('admin')).send(client).expect(409)
+    await request(app).post('/api/ale-bet/remitos/manuales').set('Authorization', auth('admin'))
+      .set('Idempotency-Key', `cross-source-retry-${identity}`).send(manualBody).expect(409)
+    expect(await prisma.cliente.count()).toBe(1)
+    expect(await prisma.pedido.count()).toBe(documents)
+    expect(await prisma.remito.count()).toBe(documents)
+    expect((await prisma.configuracionRemito.findUniqueOrThrow({ where: { id: 'DEFAULT' } })).proximoCorrelativo).toBe(100 + documents)
+  })
+
 })

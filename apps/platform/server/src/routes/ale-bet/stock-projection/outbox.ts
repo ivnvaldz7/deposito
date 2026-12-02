@@ -6,6 +6,7 @@ export type StockProjectionOutboxCause =
   | 'TRANSFER'
   | 'CONSUMO_PEDIDO'
   | 'DEVOLUCION_PEDIDO'
+  | 'LOT_ARCHIVED'
 
 export async function markStockProjectionDirty(
   tx: Prisma.TransactionClient,

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestApp } from './helpers/create-test-app'
 
 vi.mock('@platform/db', () => ({
+  Categoria: { droga: 'droga', estuche: 'estuche', etiqueta: 'etiqueta', frasco: 'frasco', material_empaque: 'material_empaque' },
   DepositoTipoMovimiento: {
     ingreso_acta: 'ingreso_acta',
     egreso_orden: 'egreso_orden',

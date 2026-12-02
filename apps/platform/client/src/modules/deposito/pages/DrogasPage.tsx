@@ -10,8 +10,8 @@ import { fetchCatalogoProductos } from '../lib/catalogo-productos'
 import { EmptyState, ErrorState, LoadingState } from '../components/inventory-shared/inventory-states'
 import { useProductFocus } from '../hooks/use-product-focus'
 import { type DrugExpiryStatus, getDrugExpiryStatus, getDrugExpiryStatusDescription } from '../lib/drug-status'
-import { StockChip } from '../components/inventory-shared/stock-chip'
 import { compareProductsByNaturalPresentation } from '@/lib/natural-product-order'
+import { findClosestMatches } from '../lib/fuzzy-search'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -75,6 +75,15 @@ function ExpiryStatusBadge({ status }: { status: DrugExpiryStatus }) {
   )
 }
 
+function CuarentenaBadge() {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-yellow-400/35 bg-yellow-400/10 px-2 py-0.5 font-body text-xs font-semibold text-yellow-200">
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+      Cuarentena
+    </span>
+  )
+}
+
 function formatDate(isoDate: string | null | undefined): string {
   if (!isoDate) return '-'
   const parsed = new Date(isoDate)
@@ -97,7 +106,10 @@ function DrugQuantityAdjustment({ lote }: { lote: DrogaRecord }) {
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [cantidad, setCantidad] = useState(String(lote.cantidad))
-  const [motivo, setMotivo] = useState('')
+  const [recuentoManual, setRecuentoManual] = useState(true)
+  const [otroMotivo, setOtroMotivo] = useState(false)
+  const [motivoPersonalizado, setMotivoPersonalizado] = useState('')
+  const motivo = otroMotivo ? motivoPersonalizado.trim() : 'Recuento manual'
 
   const adjustment = useMutation({
     mutationFn: (data: { cantidad: number; motivo: string }) =>
@@ -105,7 +117,9 @@ function DrugQuantityAdjustment({ lote }: { lote: DrogaRecord }) {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['deposito'] })
       setEditing(false)
-      setMotivo('')
+      setRecuentoManual(true)
+      setOtroMotivo(false)
+      setMotivoPersonalizado('')
     },
   })
 
@@ -120,6 +134,9 @@ function DrugQuantityAdjustment({ lote }: { lote: DrogaRecord }) {
         onClick={(event) => {
           event.stopPropagation()
           setCantidad(String(lote.cantidad))
+          setRecuentoManual(true)
+          setOtroMotivo(false)
+          setMotivoPersonalizado('')
           setEditing(true)
         }}
         className="rounded-lg border border-primary/60 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
@@ -137,40 +154,64 @@ function DrugQuantityAdjustment({ lote }: { lote: DrogaRecord }) {
       onClick={(event) => event.stopPropagation()}
       onSubmit={(event) => {
         event.preventDefault()
-        if (cantidadInvalida || motivo.trim().length < 3) return
-        adjustment.mutate({ cantidad: cantidadNumerica, motivo: motivo.trim() })
+        if (cantidadInvalida || motivo.length < 3) return
+        adjustment.mutate({ cantidad: cantidadNumerica, motivo })
       }}
       className="mt-4 rounded-lg border border-primary/30 bg-surface-container p-3"
     >
       <p className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Ajustar cantidad del lote</p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-[160px_1fr_auto] sm:items-end">
+      <div className="mt-3 grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)_auto] sm:items-end">
         <label className="block text-xs text-on-surface-variant">
           Cantidad final
           <input
             aria-label="Cantidad final"
-            type="number"
-            min="0"
-            step="any"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
             value={cantidad}
             onChange={(event) => setCantidad(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
             className="input-field mt-1 w-full"
           />
         </label>
-        <label className="block text-xs text-on-surface-variant">
-          Motivo del ajuste
-          <input
-            aria-label="Motivo del ajuste"
-            value={motivo}
-            onChange={(event) => setMotivo(event.target.value)}
-            placeholder="Ej.: recuento físico"
-            maxLength={500}
-            className="input-field mt-1 w-full"
-          />
-        </label>
+        <fieldset className="grid gap-2 rounded-lg border border-outline-variant/60 bg-surface-container-low p-2.5 sm:grid-cols-2">
+          <legend className="sr-only">Motivo del ajuste</legend>
+          <label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-xs font-medium text-on-surface transition-colors hover:bg-surface-variant/50">
+            <input
+              type="checkbox"
+              checked={recuentoManual}
+              onChange={(event) => {
+                const selected = event.target.checked
+                setRecuentoManual(selected)
+                if (selected) setOtroMotivo(false)
+              }}
+              className="h-4 w-4 accent-primary"
+            />
+            Recuento manual
+          </label>
+          <label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-xs font-medium text-on-surface transition-colors hover:bg-surface-variant/50">
+            <input
+              type="checkbox"
+              checked={otroMotivo}
+              onChange={(event) => {
+                const selected = event.target.checked
+                setOtroMotivo(selected)
+                if (selected) setRecuentoManual(false)
+              }}
+              className="h-4 w-4 accent-primary"
+            />
+            Otro motivo
+          </label>
+        </fieldset>
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => { setEditing(false); setMotivo('') }}
+            onClick={() => {
+              setEditing(false)
+              setRecuentoManual(true)
+              setOtroMotivo(false)
+              setMotivoPersonalizado('')
+            }}
             disabled={adjustment.isPending}
             className="rounded-lg border border-outline-variant px-3 py-2 text-xs font-semibold text-on-surface-variant"
           >
@@ -185,6 +226,20 @@ function DrugQuantityAdjustment({ lote }: { lote: DrogaRecord }) {
           </button>
         </div>
       </div>
+      {otroMotivo && (
+        <label className="mt-3 block text-xs text-on-surface-variant">
+          Explicá el motivo
+          <textarea
+            aria-label="Explicá el motivo"
+            value={motivoPersonalizado}
+            onChange={(event) => setMotivoPersonalizado(event.target.value)}
+            placeholder="Ej.: diferencia detectada durante el control de recepción"
+            maxLength={500}
+            rows={3}
+            className="input-field mt-1 w-full resize-y"
+          />
+        </label>
+      )}
       {adjustment.error && (
         <p role="alert" className="mt-2 text-xs text-error">
           {adjustment.error instanceof Error ? adjustment.error.message : 'No se pudo guardar el ajuste.'}
@@ -228,29 +283,30 @@ export default function DrogasPage() {
   const hasFocusSignal = Boolean(searchParams.get('focus'))
   const focus = useProductFocus(records.map((record) => ({ id: record.id, productoId: record.productoId, name: record.productoId ? (catalogMap[record.productoId] ?? record.nombre) : record.nombre })))
   
-  const filteredGroups = useMemo(() => {
+  const { filteredGroups, hasApproximateMatches } = useMemo(() => {
     const selectedRecord = hasFocusSignal
       ? records.find((record) =>
           (productoIdFiltro && record.productoId === productoIdFiltro)
           || (productoFiltro && normalizeProducto(record.productoId ? (catalogMap[record.productoId] ?? record.nombre) : record.nombre) === normalizeProducto(productoFiltro)))
       : undefined
-    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selectedRecord) return []
+    if (hasFocusSignal && (productoIdFiltro || productoFiltro) && !selectedRecord) {
+      return { filteredGroups: [], hasApproximateMatches: false }
+    }
     if (selectedRecord) {
-      return groups.filter((group) => normalizeProducto(group.nombre) === normalizeProducto(selectedRecord.productoId ? (catalogMap[selectedRecord.productoId] ?? selectedRecord.nombre) : selectedRecord.nombre))
+      return {
+        filteredGroups: groups.filter((group) => normalizeProducto(group.nombre) === normalizeProducto(selectedRecord.productoId ? (catalogMap[selectedRecord.productoId] ?? selectedRecord.nombre) : selectedRecord.nombre)),
+        hasApproximateMatches: false,
+      }
     }
     if (productoFiltro) {
       const target = normalizeProducto(productoFiltro)
-      return groups.filter((group) => normalizeProducto(group.nombre) === target)
+      return { filteredGroups: groups.filter((group) => normalizeProducto(group.nombre) === target), hasApproximateMatches: false }
     }
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase()
-      return groups.filter(
-        (g) =>
-          g.nombre.toLowerCase().includes(q) ||
-          g.lotes.some((l) => l.lote?.toLowerCase().includes(q) || l.codigo?.toLowerCase().includes(q))
-      )
+      const result = findClosestMatches(groups, searchQuery, (group) => `${group.nombre} ${group.lotes.map((lote) => `${lote.lote ?? ''} ${lote.codigo ?? ''}`).join(' ')}`)
+      return { filteredGroups: result.matches, hasApproximateMatches: result.isApproximate }
     }
-    return groups
+    return { filteredGroups: groups, hasApproximateMatches: false }
   }, [groups, records, productoFiltro, productoIdFiltro, hasFocusSignal, searchQuery, catalogMap])
 
   if (isLoading) return <LoadingState />
@@ -275,14 +331,20 @@ export default function DrogasPage() {
         <div className="flex items-center gap-3"><div className="relative group w-full sm:w-auto">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant group-focus-within:text-primary transition-colors" />
           <input
+            aria-label="Buscar droga o lote"
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Buscar por nombre o lote..."
-            className="w-full min-h-11 sm:min-h-0 sm:w-64 bg-surface-container-high border border-outline-variant rounded-lg pl-10 pr-4 py-2 font-body text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 transition-all"
+            className="w-full min-h-14 sm:min-h-11 sm:w-64 rounded-xl border border-primary/30 bg-surface-container-high pl-10 pr-4 py-2 font-body text-base text-on-surface placeholder:text-on-surface-variant/60 shadow-sm transition-all focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 sm:text-sm"
           />
         </div></div>
       </header>
+
+      {filteredGroups.length > 0 && <div className="flex items-center justify-between gap-3 px-1 pb-3 text-sm text-on-surface-variant md:hidden">
+        <span>{filteredGroups.length} {filteredGroups.length === 1 ? 'resultado' : 'resultados'}</span>
+        {hasApproximateMatches && <span role="status" className="text-right text-primary">Coincidencias aproximadas</span>}
+      </div>}
 
       {filteredGroups.length === 0 ? (
         searchQuery ? (
@@ -348,7 +410,7 @@ export default function DrogasPage() {
                         </div>
                         <div className="col-span-3 flex items-center justify-center">
                           <div className="flex flex-wrap items-center justify-center gap-2">
-                            <StockChip cantidad={group.totalCantidad} stockMinimo={lote.stockMinimo} labelPrefix="Stock" />
+                            <CuarentenaBadge />
                             <ExpiryStatusBadge status={expiryStatus} />
                           </div>
                         </div>
@@ -370,8 +432,8 @@ export default function DrogasPage() {
                               <ExpiryStatusBadge status={expiryStatus} />
                             </div>
                             <div>
-                              <p className="text-xs text-on-surface-variant mb-1 uppercase tracking-wider">Estado de stock</p>
-                              <StockChip cantidad={group.totalCantidad} stockMinimo={lote.stockMinimo} labelPrefix="Stock" />
+                              <p className="text-xs text-on-surface-variant mb-1 uppercase tracking-wider">Estado de ingreso</p>
+                              <CuarentenaBadge />
                             </div>
                           </div>
                           
@@ -420,22 +482,26 @@ export default function DrogasPage() {
                           toggleRow(rowId)
                         }
                       }}
-                      className="px-4 py-3 flex items-center gap-3 cursor-pointer hover:bg-surface-variant/20 transition-colors"
+                      className="cursor-pointer px-4 py-3 hover:bg-surface-variant/20 transition-colors"
                     >
-                      <DrugIcon nombre={group.nombre} />
-                      <div className="flex-1 min-w-0 flex items-center gap-2">
-                        <span className="font-body text-sm font-medium text-on-surface truncate">
-                          {lote.productoId ? (catalogMap[lote.productoId] ?? group.nombre) : group.nombre}
-                        </span>
-                        <span className="text-xs text-on-surface-variant shrink-0">
-                          {lote.lote ?? 'Sin lotes'}
+                      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3">
+                        <div className="mt-0.5 text-on-surface-variant">
+                          <DrugIcon nombre={group.nombre} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate font-body text-sm font-medium text-on-surface">
+                            {lote.productoId ? (catalogMap[lote.productoId] ?? group.nombre) : group.nombre}
+                          </p>
+                          <p className="mt-0.5 truncate text-xs text-on-surface-variant">
+                            Lote: {lote.lote ?? 'Sin lote'}
+                          </p>
+                        </div>
+                        <span className="pt-0.5 text-sm font-bold tabular-nums text-on-surface">
+                          {lote.cantidad}
                         </span>
                       </div>
-                      <span className="text-sm font-bold text-on-surface tabular-nums shrink-0">
-                        {lote.cantidad}
-                      </span>
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <StockChip cantidad={group.totalCantidad} stockMinimo={lote.stockMinimo} labelPrefix="Stock" />
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <CuarentenaBadge />
                         <ExpiryStatusBadge status={expiryStatus} />
                       </div>
                     </div>
@@ -456,8 +522,8 @@ export default function DrogasPage() {
                             <ExpiryStatusBadge status={expiryStatus} />
                           </div>
                           <div>
-                            <p className="text-xs text-on-surface-variant mb-1 uppercase tracking-wider">Estado de stock</p>
-                            <StockChip cantidad={group.totalCantidad} stockMinimo={lote.stockMinimo} labelPrefix="Stock" />
+                            <p className="text-xs text-on-surface-variant mb-1 uppercase tracking-wider">Estado de ingreso</p>
+                            <CuarentenaBadge />
                           </div>
                         </div>
                         

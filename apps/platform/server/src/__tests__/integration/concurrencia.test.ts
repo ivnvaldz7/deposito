@@ -133,8 +133,8 @@ describe('ALEBET-01 operational concurrency', () => {
       .set('Authorization', `Bearer ${signTestToken('seller-2', 'vendedor')}`).expect(200)
 
     const [firstResponse, secondResponse] = await Promise.all([
-      request(app).put(`/api/ale-bet/pedidos/${first.pedido.id}/aprobar`).set('Authorization', `Bearer ${signTestToken('seller-1', 'vendedor')}`).send({ expectedVersion: 1, fingerprint: firstAvailability.body.fingerprint, transferencias: firstAvailability.body.transferencias }),
-      request(app).put(`/api/ale-bet/pedidos/${second.pedido.id}/aprobar`).set('Authorization', `Bearer ${signTestToken('seller-2', 'vendedor')}`).send({ expectedVersion: 1, fingerprint: secondAvailability.body.fingerprint, transferencias: secondAvailability.body.transferencias }),
+      request(app).put(`/api/ale-bet/pedidos/${first.pedido.id}/aprobar`).set('Authorization', `Bearer ${signTestToken('seller-1', 'vendedor')}`).send({ expectedVersion: 1, fingerprint: firstAvailability.body.fingerprint, selecciones: firstAvailability.body.allocations, transferencias: firstAvailability.body.transferencias }),
+      request(app).put(`/api/ale-bet/pedidos/${second.pedido.id}/aprobar`).set('Authorization', `Bearer ${signTestToken('seller-2', 'vendedor')}`).send({ expectedVersion: 1, fingerprint: secondAvailability.body.fingerprint, selecciones: secondAvailability.body.allocations, transferencias: secondAvailability.body.transferencias }),
     ])
 
     expect([firstResponse.status, secondResponse.status].sort((left, right) => left - right)).toEqual([200, 409])
@@ -170,7 +170,7 @@ describe('ALEBET-01 operational concurrency', () => {
     expect(await prisma.pedidoAuditoria.count({ where: { pedidoId: order.pedido.id, accion: 'PEDIDO_CANCELADO' } })).toBe(1)
   })
 
-  it('accepts one concurrent APROBADO edit and keeps its recalculated reservation', async () => {
+  it('accepts one concurrent edit, releases the old reservation and requires approval again', async () => {
     const order = await createOrder({ sellerId: 'seller-1', quantity: 3, state: 'APROBADO' })
     const lote = await addLot(order.producto.id, 10)
     const deposito = await prisma.ubicacionStock.findUniqueOrThrow({ where: { codigo: 'DEPOSITO' } })
@@ -193,32 +193,84 @@ describe('ALEBET-01 operational concurrency', () => {
     expect(responses.map((response) => response.status).sort((left, right) => left - right)).toEqual([200, 409])
     const updated = await prisma.pedido.findUnique({ where: { id: order.pedido.id }, include: { items: true, reservas: { where: { estado: 'ACTIVA' } } } })
     expect(updated?.version).toBe(2)
+    expect(updated?.estado).toBe('BORRADOR')
+    expect(updated?.aprobadoAt).toBeNull()
     expect(updated?.items).toHaveLength(1)
-    expect(updated?.reservas).toHaveLength(1)
-    expect(updated?.reservas[0]?.cantidad).toBe(updated?.items[0]?.cantidad)
+    const winningQuantity = responses[0].status === 200 ? 4 : 5
+    expect(updated?.items[0]?.cantidad).toBe(winningQuantity)
+    expect(updated?.reservas).toHaveLength(0)
+    const released = await prisma.reservaStock.findMany({ where: { pedidoId: order.pedido.id } })
+    expect(released).toHaveLength(1)
+    expect(released[0]).toMatchObject({ cantidad: 3, estado: 'LIBERADA', itemPedidoId: null })
+    expect(await prisma.pedidoAuditoria.count({ where: { pedidoId: order.pedido.id, accion: 'PEDIDO_EDITADO_REQUIERE_REAPROBACION' } })).toBe(1)
+    expect((await prisma.saldoStock.findFirstOrThrow({ where: { loteId: lote.id } })).cantidad).toBe(10)
+    expect(await prisma.movimientoStock.count({ where: { pedidoId: order.pedido.id } })).toBe(0)
+
+    const availability = await request(app).get(`/api/ale-bet/pedidos/${order.pedido.id}/disponibilidad-stock`)
+      .set('Authorization', auth).expect(200)
+    await request(app).put(`/api/ale-bet/pedidos/${order.pedido.id}/aprobar`).set('Authorization', auth)
+      .send({ expectedVersion: 2, fingerprint: availability.body.fingerprint, selecciones: availability.body.allocations, transferencias: availability.body.transferencias }).expect(200)
+    const approved = await prisma.pedido.findUniqueOrThrow({ where: { id: order.pedido.id }, include: { reservas: { where: { estado: 'ACTIVA' } } } })
+    expect(approved).toMatchObject({ estado: 'APROBADO', version: 3 })
+    expect(approved.reservas).toHaveLength(1)
+    expect(approved.reservas[0]).toMatchObject({ cantidad: winningQuantity, itemPedidoId: updated?.items[0]?.id })
   })
 
   it('serializes remito emission against edit and leaves exactly one current remito after re-emission', async () => {
-    const order = await createOrder({ sellerId: 'seller-1', quantity: 3, state: 'APROBADO' })
-    await addLot(order.producto.id, 10)
+    const order = await createOrder({ sellerId: 'seller-1', quantity: 3 })
+    const lot = await addLot(order.producto.id, 10)
+    const sellerAuth = `Bearer ${signTestToken('seller-1', 'vendedor')}`
+    const billingAuth = `Bearer ${signTestToken('billing-1', 'facturacion')}`
+    const initialAvailability = await request(app).get(`/api/ale-bet/pedidos/${order.pedido.id}/disponibilidad-stock`)
+      .set('Authorization', sellerAuth).expect(200)
+    const initialApproval = await request(app).put(`/api/ale-bet/pedidos/${order.pedido.id}/aprobar`).set('Authorization', sellerAuth)
+      .send({ expectedVersion: 1, fingerprint: initialAvailability.body.fingerprint, selecciones: initialAvailability.body.allocations, transferencias: initialAvailability.body.transferencias }).expect(200)
+    const initialVersion = initialApproval.body.version as number
     const transportista = await prisma.transportista.create({ data: { nombre: `Transporte ${crypto.randomUUID()}`, direccion: 'Ruta 1' } })
+    await prisma.configuracionRemito.create({ data: {
+      id: 'DEFAULT', puntoVenta: '00001', proximoCorrelativo: 100,
+      cai: '52166218186464', caiVencimiento: new Date('2099-01-01T00:00:00.000Z'),
+    } })
 
     const [remitoResponse, editResponse] = await Promise.all([
-      request(app).post(`/api/ale-bet/pedidos/${order.pedido.id}/remitos`).set('Authorization', `Bearer ${signTestToken('billing-1', 'facturacion')}`).send({ expectedVersion: 1, transportistaId: transportista.id }),
-      request(app).patch(`/api/ale-bet/pedidos/${order.pedido.id}`).set('Authorization', `Bearer ${signTestToken('seller-1', 'vendedor')}`).send({ clienteId: order.cliente.id, items: [{ productoId: order.producto.id, cantidad: 4 }], expectedVersion: 1 }),
+      request(app).post(`/api/ale-bet/pedidos/${order.pedido.id}/remitos`).set('Authorization', billingAuth).send({ expectedVersion: initialVersion, transportistaId: transportista.id }),
+      request(app).patch(`/api/ale-bet/pedidos/${order.pedido.id}`).set('Authorization', sellerAuth).send({ clienteId: order.cliente.id, items: [{ productoId: order.producto.id, cantidad: 4 }], expectedVersion: initialVersion }),
     ])
 
-    expect([remitoResponse.status, editResponse.status].filter((status) => status !== 409)).toHaveLength(1)
-    const current = await prisma.pedido.findUnique({ where: { id: order.pedido.id }, include: { items: true } })
-    expect(current).not.toBeNull()
+    expect([remitoResponse.status, editResponse.status]).toEqual(remitoResponse.status === 201 ? [201, 409] : [409, 200])
+    let current = await prisma.pedido.findUniqueOrThrow({ where: { id: order.pedido.id }, include: { items: true } })
+    expect(current.version).toBe(initialVersion + 1)
+    if (remitoResponse.status === 201) {
+      // The emission won: retry the edit with its new version, invalidating
+      // that document and requiring approval just as an edit-first race does.
+      await request(app).patch(`/api/ale-bet/pedidos/${order.pedido.id}`).set('Authorization', sellerAuth)
+        .send({ clienteId: order.cliente.id, items: [{ productoId: order.producto.id, cantidad: 4 }], expectedVersion: current.version }).expect(200)
+      expect(await prisma.remito.findUniqueOrThrow({ where: { id: remitoResponse.body.id } })).toMatchObject({ estado: 'INVALIDADO' })
+      current = await prisma.pedido.findUniqueOrThrow({ where: { id: order.pedido.id }, include: { items: true } })
+    }
+    expect(current.estado).toBe('BORRADOR')
+    expect(await prisma.reservaStock.count({ where: { pedidoId: current.id, estado: 'ACTIVA' } })).toBe(0)
+    await request(app).post(`/api/ale-bet/pedidos/${current.id}/remitos`).set('Authorization', billingAuth)
+      .send({ expectedVersion: current.version, transportistaId: transportista.id }).expect(409)
+    expect(await prisma.remito.count({ where: { pedidoId: current.id, estado: 'VIGENTE' } })).toBe(0)
+
+    const availability = await request(app).get(`/api/ale-bet/pedidos/${current.id}/disponibilidad-stock`)
+      .set('Authorization', sellerAuth).expect(200)
+    const approval = await request(app).put(`/api/ale-bet/pedidos/${current.id}/aprobar`).set('Authorization', sellerAuth)
+      .send({ expectedVersion: current.version, fingerprint: availability.body.fingerprint, selecciones: availability.body.allocations, transferencias: availability.body.transferencias }).expect(200)
     const reemitted = await request(app).post(`/api/ale-bet/pedidos/${order.pedido.id}/remitos`)
-      .set('Authorization', `Bearer ${signTestToken('billing-1', 'facturacion')}`)
-      .send({ expectedVersion: current!.version, transportistaId: transportista.id })
-    expect(reemitted.status).toBe(201)
+      .set('Authorization', billingAuth)
+      .send({ expectedVersion: approval.body.version, transportistaId: transportista.id })
+    expect(reemitted.status, JSON.stringify(reemitted.body)).toBe(201)
 
     const vigente = await prisma.remito.findMany({ where: { pedidoId: order.pedido.id, estado: 'VIGENTE' } })
     expect(vigente).toHaveLength(1)
-    expect(vigente[0]?.itemsSnapshot).toEqual([expect.objectContaining({ cantidad: current!.items[0]?.cantidad })])
+    expect(vigente[0]?.itemsSnapshot).toEqual([expect.objectContaining({ productoId: order.producto.id, cantidad: 4 })])
+    expect(await prisma.reservaStock.count({ where: { pedidoId: current.id, estado: 'ACTIVA', cantidad: 4 } })).toBe(1)
+    expect((await prisma.saldoStock.findFirstOrThrow({ where: { loteId: lot.id } })).cantidad).toBe(10)
+    expect(await prisma.movimientoStock.count({ where: { pedidoId: current.id } })).toBe(0)
+    expect((await prisma.configuracionRemito.findUniqueOrThrow({ where: { id: 'DEFAULT' } })).proximoCorrelativo)
+      .toBe(remitoResponse.status === 201 ? 102 : 101)
   })
 })
 

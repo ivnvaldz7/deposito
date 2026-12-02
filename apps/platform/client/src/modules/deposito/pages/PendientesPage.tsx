@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
-import Fuse from 'fuse.js'
 import { Check, ChevronDown, PackagePlus, Plus } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { api, ApiError } from '../lib/api'
@@ -26,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../components/ui/Dialog'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 interface RecibirPendienteResponse {
   recibido: InsumoPendiente
@@ -94,22 +94,10 @@ function FrascoCombobox({
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const fuse = useMemo(
-    () =>
-      frascos.length
-        ? new Fuse(frascos, {
-            keys: ['articulo'],
-            threshold: 0.42,
-            includeScore: true,
-          })
-        : null,
-    [frascos]
-  )
-
   const results = useMemo(() => {
-    if (!fuse || !value.trim()) return frascos.slice(0, 8)
-    return fuse.search(value).slice(0, 8).map((result) => result.item)
-  }, [frascos, fuse, value])
+    if (!value.trim()) return frascos.slice(0, 8)
+    return findApproximateMatches(frascos, value, (frasco) => frasco.articulo, 8).matches
+  }, [frascos, value])
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -624,6 +612,7 @@ function PendienteCard({
 }
 
 import { can } from '@/lib/permissions'
+import { MasonryGrid } from '@/components/layout/MasonryGrid'
 
 function FiltroPendientes({
   value,
@@ -748,7 +737,7 @@ export default function PendientesPage() {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <MasonryGrid className="sm:columns-2 lg:columns-3">
                 {enEsterilizacionFiltrados.map((p) => (
                   <PendienteCard
                     key={p.id}
@@ -756,7 +745,7 @@ export default function PendientesPage() {
                     onRecibido={canManage ? handleRecibido : undefined}
                   />
                 ))}
-              </div>
+              </MasonryGrid>
             )}
           </section>}
 
@@ -779,7 +768,7 @@ export default function PendientesPage() {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <MasonryGrid className="sm:columns-2 lg:columns-3">
                 {recibidosFiltrados.map((p) => (
                   <PendienteCard
                     key={p.id}
@@ -787,7 +776,7 @@ export default function PendientesPage() {
                     onCrearIngreso={canManage ? handleCrearIngreso : undefined}
                   />
                 ))}
-              </div>
+              </MasonryGrid>
             )}
           </section>}
         </div>

@@ -15,7 +15,7 @@ async function captureError(operation: () => Promise<unknown>): Promise<unknown>
   throw new Error('Se esperaba que la operación fallara')
 }
 
-function assertConstraintError(error: unknown, constraintName: string) {
+function assertConstraintError(error: unknown, constraintName: string | readonly string[]) {
   expect(isRecord(error)).toBe(true)
   if (!isRecord(error)) return
 
@@ -36,7 +36,8 @@ function assertConstraintError(error: unknown, constraintName: string) {
   const message = cause.message
   expect(typeof message).toBe('string')
   if (typeof message === 'string') {
-    expect(message).toContain(constraintName)
+    const constraints = typeof constraintName === 'string' ? [constraintName] : constraintName
+    expect(constraints.some((name) => message.includes(name))).toBe(true)
   }
 }
 
@@ -63,7 +64,10 @@ describe('PostgreSQL Inventory Constraints (PR-C1)', () => {
     const error = await captureError(() => 
       prisma.$executeRaw`INSERT INTO deposito.inventario_frascos (id, articulo, cantidad_cajas, unidades_por_caja, total, updated_at) VALUES (gen_random_uuid(), 'Frasco C1-B2', 10, 0, 0, now())`
     )
-    assertConstraintError(error, 'chk_inv_frascos_upc_positiva')
+    // The current coherence constraint also enforces positive UPC. PostgreSQL
+    // may report either violated CHECK; their evaluation order is not a contract.
+    assertConstraintError(error, ['chk_inv_frascos_upc_positiva', 'chk_inv_frascos_total_coherente'])
+    expect(await prisma.inventarioFrasco.count({ where: { articulo: 'Frasco C1-B2' } })).toBe(0)
   })
 
   it('C1-B3 - Total incoherente (chk_inv_frascos_total_coherente)', async () => {

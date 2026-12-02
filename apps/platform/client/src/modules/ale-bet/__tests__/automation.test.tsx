@@ -272,8 +272,9 @@ describe('AutomationPage', () => {
     fireEvent.click(screen.getByText('Confirmar pedido'))
 
     expect(screen.getAllByText('Veterinaria Centro').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('1 productos')).toBeInTheDocument()
-    expect(screen.getByText('48 unidades')).toBeInTheDocument()
+    expect(screen.getByText('Productos y lotes sugeridos')).toBeInTheDocument()
+    expect(screen.getByText('Lote L1 · 48 un')).toBeInTheDocument()
+    expect(screen.getByText('48 un')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar', exact: true }))
     expect(screen.getByRole('dialog', { name: 'Seleccionar lotes' })).toBeInTheDocument()

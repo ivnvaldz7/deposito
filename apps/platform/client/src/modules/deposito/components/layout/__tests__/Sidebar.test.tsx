@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '../Sidebar'
@@ -83,5 +83,14 @@ describe('Depósito Sidebar (Shared AppSidebarLayout)', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>)
 
     expect(screen.getByRole('button', { name: 'Más opciones' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Más opciones' }))
+    const menu = screen.getByLabelText('Más secciones')
+    expect(screen.queryByRole('link', { name: 'Producción multiinsumo' })).not.toBeInTheDocument()
+    expect(within(menu).getByText('Más secciones')).toBeInTheDocument()
+    expect(within(menu).getByRole('link', { name: 'Material de empaque' })).toBeInTheDocument()
+    expect(within(menu).getByRole('button', { name: 'Cambiar módulo' })).toHaveClass('w-full')
+    expect(within(menu).getByRole('button', { name: 'Cerrar sesión' })).toBeInTheDocument()
+    fireEvent.click(within(menu).getByRole('link', { name: 'Estuches' }))
+    expect(screen.queryByLabelText('Más secciones')).not.toBeInTheDocument()
   })
 })

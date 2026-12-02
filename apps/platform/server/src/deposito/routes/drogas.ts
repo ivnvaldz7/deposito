@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { prisma } from '../lib/prisma'
 import { authenticate } from '../middleware/auth'
 import { requirePermission } from '../../middlewares/require-permission'
-import { aggregateDrugCatalog } from '../services/droga-inventory-service'
+import { aggregateDrugCatalog, isOpeningDrugLot } from '../services/droga-inventory-service'
 
 const router = Router()
 
@@ -98,10 +98,13 @@ router.patch('/:inventarioId/cantidad', authenticate, requirePermission('deposit
       const diferencia = cantidadNueva - cantidadAnterior
       if (diferencia === 0) return { inventario, diferencia: 0 }
 
-      const actualizado = await tx.inventarioDroga.update({
-        where: { id: inventario.id },
-        data: { cantidad: cantidadNueva },
-      })
+      const actualizarAperturaAgotada = cantidadNueva === 0 && isOpeningDrugLot(inventario.lote)
+      const actualizado = actualizarAperturaAgotada
+        ? await tx.inventarioDroga.delete({ where: { id: inventario.id } })
+        : await tx.inventarioDroga.update({
+            where: { id: inventario.id },
+            data: { cantidad: cantidadNueva },
+          })
       await tx.movimiento.create({
         data: {
           tipo: 'ajuste_manual',
@@ -115,7 +118,7 @@ router.patch('/:inventarioId/cantidad', authenticate, requirePermission('deposit
           createdBy: req.depositoUser!.id,
         },
       })
-      return { inventario: actualizado, diferencia }
+      return { inventario: actualizado, diferencia, aperturaEliminada: actualizarAperturaAgotada }
     })
 
     if (!result) {

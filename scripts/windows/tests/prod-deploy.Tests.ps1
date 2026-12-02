@@ -55,6 +55,23 @@ Describe 'ALE-BET production process guards' {
         Assert-MockCalled Test-AleBetOwnedNodeProcess -Times 1
     }
 
+    It 'turns a supervised Node exit into a task failure with PID and exit code' {
+        $wait = { param($id) [pscustomobject]@{ Id = $id; ExitCode = 17 } }
+        $message = ''
+        try { Wait-AleBetSupervisedProcessExit -ProcessId 412 -WaitAction $wait } catch { $message = $_.Exception.Message }
+
+        $message | Should Match 'PID 412'
+        $message | Should Match 'código 17'
+    }
+
+    It 'uses a Windows PowerShell 5.1 compatible wait primitive' {
+        $commonPath = Join-Path $PSScriptRoot '..\prod-common.ps1'
+        $text = Get-Content -LiteralPath $commonPath -Raw
+
+        $text.Contains('Wait-Process -Id $id -PassThru') | Should Be $false
+        $text.Contains('$process.WaitForExit()') | Should Be $true
+    }
+
     It 'revalidates ownership before forced tree termination after grace timeout' {
         $script:waitCalls = 0
         $script:ownershipChecks = 0
@@ -186,20 +203,37 @@ Describe 'ALE-BET deploy readiness checks' {
         ($buildIndex -ge 0 -and $buildFailureIndex -gt $buildIndex -and $taskStopIndex -gt $buildFailureIndex -and $serverStopIndex -gt $taskStopIndex -and $endTaskActionExists) | Should Be $true
     }
 
-    It 'recovers with the guarded direct start when the scheduled task never becomes healthy' {
+    It 'fails closed instead of starting an unsupervised fallback when the task is unhealthy' {
         $deployPath = Join-Path $PSScriptRoot '..\deploy-prod.ps1'
         $text = Get-Content -LiteralPath $deployPath -Raw
-        $fallbackIndex = $text.IndexOf("'FALLBACK DIRECT START'", [StringComparison]::Ordinal)
         $healthWaitIndex = $text.IndexOf("'WAIT FOR HEALTH'", [StringComparison]::Ordinal)
-        $fallbackStartIndex = $text.IndexOf("'start-prod.ps1') -ConfigPath `$resolvedConfig", $fallbackIndex, [StringComparison]::Ordinal)
-        ($fallbackIndex -gt $healthWaitIndex -and $fallbackStartIndex -gt $fallbackIndex -and $text.Contains('$startedByFallback') -and $text.Contains('$fallbackListeners') -and $text.Contains('$fallbackPid')) | Should Be $true
+        $failureIndex = $text.IndexOf("no se inició un proceso directo sin supervisión", [StringComparison]::Ordinal)
+        ($healthWaitIndex -ge 0 -and $failureIndex -gt $healthWaitIndex -and -not $text.Contains("'FALLBACK DIRECT START'")) | Should Be $true
+    }
+
+    It 'allows a delayed supervised cold start before failing health' {
+        $deployPath = Join-Path $PSScriptRoot '..\deploy-prod.ps1'
+        $text = Get-Content -LiteralPath $deployPath -Raw
+        $healthWait = [regex]::Match($text, "(?s)'WAIT FOR HEALTH'.*?Wait-AleBetHealth[^\r\n]*-TimeoutSeconds\s+(\d+)")
+        ($healthWait.Success -and [int]$healthWait.Groups[1].Value -ge 90) | Should Be $true
     }
 
     It 'records startup failures and provides the supported restart entrypoint' {
         $startPath = Join-Path $PSScriptRoot '..\start-prod.ps1'
         $restartPath = Join-Path $PSScriptRoot '..\restart-prod.ps1'
         (Get-Content -LiteralPath $startPath -Raw).Contains('platform-startup.log') | Should Be $true
+        (Get-Content -LiteralPath $startPath -Raw).Contains('Wait-AleBetSupervisedProcessExit') | Should Be $true
         (Get-Content -LiteralPath $restartPath -Raw).Contains("'deploy-prod.ps1'") | Should Be $true
+    }
+
+    It 'configures the startup task for continuous supervision without a time limit' {
+        $configurePath = Join-Path $PSScriptRoot '..\configure-startup-task.ps1'
+        $text = Get-Content -LiteralPath $configurePath -Raw
+        $text.Contains('[int]$StartupDelaySeconds = 15') | Should Be $true
+        $text.Contains('-Supervise') | Should Be $true
+        $text.Contains('$settings.RestartCount = 6') | Should Be $true
+        $text.Contains("`$settings.RestartInterval = 'PT1M'") | Should Be $true
+        $text.Contains("ExecutionTimeLimit = 'PT0S'") | Should Be $true
     }
 
     It 'accepts an already stopped scheduled task without issuing End' {
@@ -234,11 +268,23 @@ Describe 'ALE-BET deploy readiness checks' {
 
     It 'requires the existing task to invoke the exact start script/config with IgnoreNew' {
         $task = [pscustomobject]@{
-            Actions = @([pscustomobject]@{ Arguments = '-File "C:\AleBet\scripts\windows\start-prod.ps1" -ConfigPath "C:\AleBet\config\production.env" -StartupTimeoutSeconds 60' })
-            Settings = [pscustomobject]@{ MultipleInstances = 'IgnoreNew' }
+            Actions = @([pscustomobject]@{ Arguments = '-File "C:\AleBet\scripts\windows\start-prod.ps1" -ConfigPath "C:\AleBet\config\production.env" -StartupTimeoutSeconds 60 -Supervise' })
+            Settings = [pscustomobject]@{ MultipleInstances = 'IgnoreNew'; StartWhenAvailable = $true; RestartCount = 6; RestartInterval = 'PT1M'; ExecutionTimeLimit = 'PT0S' }
         }
         { Assert-AleBetServerTaskConfiguration -Task $task -StartScriptPath 'C:\AleBet\scripts\windows\start-prod.ps1' -ConfigPath 'C:\AleBet\config\production.env' } | Should Not Throw
         $task.Settings.MultipleInstances = 'Parallel'
+        $threw = $false
+        try { Assert-AleBetServerTaskConfiguration -Task $task -StartScriptPath 'C:\AleBet\scripts\windows\start-prod.ps1' -ConfigPath 'C:\AleBet\config\production.env' } catch { $threw = $true }
+        $threw | Should Be $true
+
+        $task.Settings.MultipleInstances = 'IgnoreNew'
+        $task.Actions[0].Arguments = '-File "C:\AleBet\scripts\windows\start-prod.ps1" -ConfigPath "C:\AleBet\config\production.env" -StartupTimeoutSeconds 60'
+        $threw = $false
+        try { Assert-AleBetServerTaskConfiguration -Task $task -StartScriptPath 'C:\AleBet\scripts\windows\start-prod.ps1' -ConfigPath 'C:\AleBet\config\production.env' } catch { $threw = $true }
+        $threw | Should Be $true
+
+        $task.Actions[0].Arguments += ' -Supervise'
+        $task.Settings.RestartCount = 0
         $threw = $false
         try { Assert-AleBetServerTaskConfiguration -Task $task -StartScriptPath 'C:\AleBet\scripts\windows\start-prod.ps1' -ConfigPath 'C:\AleBet\config\production.env' } catch { $threw = $true }
         $threw | Should Be $true

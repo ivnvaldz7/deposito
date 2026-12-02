@@ -44,7 +44,7 @@
 - [x] Crear admin selectivo y validar configuración Google.
 - [x] Construir, arrancar y verificar health/frontend/LAN.
 - [x] Ejecutar backup y restore temporal; reauditar producción vacía.
-- [x] Actualizar runbook y entregar para review; el commit final requiere receipt y autorización explícita.
+- [x] Actualizar runbook y entregar para review; el commit final requiere autorización explícita.
 
 ## Evidencia de implementación
 

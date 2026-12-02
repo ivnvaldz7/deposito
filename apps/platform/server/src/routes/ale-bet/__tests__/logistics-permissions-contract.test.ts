@@ -9,6 +9,9 @@ const db = vi.hoisted(() => ({
   configuracionRemito: { upsert: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
   transportista: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
   pedidoAuditoria: { create: vi.fn() },
+  movimientoStock: { groupBy: vi.fn() },
+  saldoStock: { findMany: vi.fn() },
+  reservaStock: { groupBy: vi.fn(), count: vi.fn() },
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }))
@@ -87,6 +90,80 @@ describe('Remitos and Transportistas HTTP permission contract', () => {
     expect(db.$transaction).not.toHaveBeenCalled()
     expect(db.remito.create).not.toHaveBeenCalled()
     expect(db.transportista.create).not.toHaveBeenCalled()
+  })
+
+  it('emits a document for fully discounted Automation stock without discounting again', async () => {
+    const server = await app()
+    db.pedido.findUnique.mockResolvedValue({ id: 'pedido-1', origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'DESPACHADO', version: 1, cliente: { id: 'c1', direccion: 'Calle 1' }, items: [{ productoId: 'p1', cantidad: 5, cantidadEntregada: 5, producto: { nombre: 'Producto' } }] })
+    db.remito.findFirst.mockResolvedValue(null)
+    db.movimientoStock.groupBy.mockResolvedValue([{ productoId: 'p1', _sum: { cantidad: -5 } }])
+    db.remito.create.mockResolvedValue({ id: 'r1', numero: 'R-1' })
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/remitos').set(auth(token('facturacion'))).send({ expectedVersion: 1 }).expect(201)
+    expect(db.remito.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ descuentoAprobadoAt: expect.any(Date), descuentoAprobadoPor: 'facturacion-1', itemsSnapshot: [{ productoId: 'p1', nombre: 'Producto', cantidad: 5 }] }) }))
+    expect(db.pedido.update).toHaveBeenCalledWith(expect.objectContaining({ data: { version: { increment: 1 } } }))
+  })
+
+  it('rejects a historical document if stock movements do not prove the full deduction', async () => {
+    const server = await app()
+    db.pedido.findUnique.mockResolvedValue({ id: 'pedido-1', origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'DESPACHADO', version: 1, cliente: { id: 'c1', direccion: 'Calle 1' }, items: [{ productoId: 'p1', cantidad: 5, cantidadEntregada: 5, producto: { nombre: 'Producto' } }] })
+    db.remito.findFirst.mockResolvedValue(null)
+    db.movimientoStock.groupBy.mockResolvedValue([{ productoId: 'p1', _sum: { cantidad: -4 } }])
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/remitos').set(auth(token('facturacion'))).send({ expectedVersion: 1 }).expect(409)
+    expect(db.remito.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a historical document if there are no stock movements', async () => {
+    const server = await app()
+    db.pedido.findUnique.mockResolvedValue({ id: 'pedido-1', origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'DESPACHADO', version: 1, cliente: { id: 'c1', direccion: 'Calle 1' }, items: [{ productoId: 'p1', cantidad: 5, cantidadEntregada: 5, producto: { nombre: 'Producto' } }] })
+    db.remito.findFirst.mockResolvedValue(null)
+    db.movimientoStock.groupBy.mockResolvedValue([])
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/remitos').set(auth(token('facturacion'))).send({ expectedVersion: 1 }).expect(409)
+    expect(db.remito.create).not.toHaveBeenCalled()
+  })
+
+  it('scopes pending-stock availability to Admin and Encargado', async () => {
+    const server = await app()
+    const pedido = {
+      id: 'pedido-1', origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'PENDIENTE_PARCIAL',
+      items: [{ id: 'item-1', productoId: 'p1', cantidad: 5, cantidadEntregada: 3 }],
+    }
+    db.pedido.findUnique.mockResolvedValue(pedido)
+    const lote = { id: 'l1', numero: 'L-001', activo: true, fechaVencimiento: null, fechaProduccion: null, createdAt: new Date('2026-01-01T00:00:00.000Z') }
+    const deposito = { id: 'deposito-1', codigo: 'DEPOSITO' }
+    db.saldoStock.findMany.mockResolvedValue([{ productoId: 'p1', loteId: 'l1', ubicacionId: deposito.id, cantidad: 2, lote, ubicacion: deposito }])
+    db.reservaStock.groupBy.mockResolvedValue([])
+
+    await request(server).get('/api/ale-bet/pedidos/pedido-1/faltantes-disponibilidad').set(auth(token('armador'))).expect(403)
+    await request(server).get('/api/ale-bet/pedidos/pedido-1/faltantes-disponibilidad').set(auth(token('encargado'))).expect(200)
+    await request(server).get('/api/ale-bet/pedidos/pedido-1/faltantes-disponibilidad').set(auth(token('admin'))).expect(200)
+    expect(db.pedido.findUnique).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires Admin or Encargado and an idempotency key to complete pending units', async () => {
+    const server = await app()
+    const body = {
+      expectedVersion: 2, fingerprint: 'a'.repeat(64), transferencias: [],
+      selecciones: [{ itemPedidoId: 'item-1', productoId: 'p1', loteId: 'l1', cantidad: 2 }],
+    }
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/completar-faltantes').set(auth(token('armador'))).send(body).expect(403)
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/completar-faltantes').set(auth(token('admin'))).send(body).expect(400)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects another discount for a document marked as already discounted', async () => {
+    const server = await app()
+    db.pedido.findUnique.mockResolvedValue({ id: 'pedido-1', descuentoPorRemito: true, version: 1, items: [] })
+    db.remito.findFirst.mockResolvedValue({ id: 'r1', pedidoId: 'pedido-1', estado: 'VIGENTE', descuentoAprobadoAt: new Date() })
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/remitos/r1/aprobar-descuento').set(auth(token('encargado'))).send({ expectedVersion: 1, selecciones: [{ itemPedidoId: 'i1', productoId: 'p1', loteId: 'l1', cantidad: 1 }] }).expect(409)
+    expect(db.movimientoStock.groupBy).not.toHaveBeenCalled()
+  })
+
+  it('rejects a second historical document even when the earlier one was invalidated', async () => {
+    const server = await app()
+    db.pedido.findUnique.mockResolvedValue({ id: 'pedido-1', origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'DESPACHADO', version: 1, cliente: { id: 'c1', direccion: 'Calle 1' }, items: [{ productoId: 'p1', cantidad: 5, cantidadEntregada: 5, producto: { nombre: 'Producto' } }] })
+    db.remito.findFirst.mockResolvedValue({ id: 'anterior' })
+    await request(server).post('/api/ale-bet/pedidos/pedido-1/remitos').set(auth(token('facturacion'))).send({ expectedVersion: 1 }).expect(409)
+    expect(db.remito.create).not.toHaveBeenCalled()
   })
 
   it('creates and voids remitos only for permitted roles and preserves business validations', async () => {

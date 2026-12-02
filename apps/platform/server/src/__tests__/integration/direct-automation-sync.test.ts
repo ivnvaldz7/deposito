@@ -109,7 +109,7 @@ describe('Automation confirmation does not mutate or sync stock', () => {
 
     const response = await confirm(ready).expect(200)
 
-    expect(response.body.pedido).toMatchObject({ estado: 'APROBADO', origen: 'AUTOMATION' })
+    expect(response.body.pedido).toMatchObject({ estado: 'PENDIENTE_PRODUCCION', origen: 'AUTOMATION' })
     expect(snapshots).toEqual([expect.objectContaining({
       productoTerminado: [expect.objectContaining({ producto: fixture.product.nombre, lote: fixture.lot.numero, total: 120 })],
     })])
@@ -156,7 +156,7 @@ describe('Automation confirmation does not mutate or sync stock', () => {
 
     const response = await confirm(ready).expect(200)
 
-    expect(response.body.pedido).toMatchObject({ estado: 'APROBADO', origen: 'AUTOMATION' })
+    expect(response.body.pedido).toMatchObject({ estado: 'PENDIENTE_PRODUCCION', origen: 'AUTOMATION' })
     expect((await prisma.saldoStock.findUniqueOrThrow({
       where: { productoId_loteId_ubicacionId: { productoId: fixture.product.id, loteId: fixture.lot.id, ubicacionId: fixture.deposito.id } },
     })).cantidad).toBe(120)

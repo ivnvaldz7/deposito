@@ -1,12 +1,13 @@
 # PR-D1 — Cajas de embalaje y salida automática de insumos por lote de producción
 
-> **Estado:** `DEFERRED`
+> **Estado vigente:** `EN CONSTRUCCIÓN` desde 2026-12-01, por autorización explícita del usuario.
+> **Estado anterior:** `DEFERRED`; la decisión de congelamiento queda supersedida para esta implementación.
 > **Prioridad:** `POST_MVP`
-> **Implementación:** `NO INICIADA`
+> **Implementación vigente:** código, pruebas, build y backup reciente verificados; publicación productiva y comprobación autenticada pendientes de elevación.
 
-## Decisión congelada
+## Decisión original (histórica)
 
-Esta feature queda diferida para evitar ampliar el alcance del MVP con un inventario nuevo, órdenes multiinsumo y cálculo automático. **No está aprobada para Builder ni autoriza implementación.**
+Esta feature había quedado diferida para evitar ampliar el alcance del MVP con un inventario nuevo, órdenes multiinsumo y cálculo automático. El usuario autorizó explícitamente su reactivación el 2026-12-01; esta implementación debe respetar todas las restricciones de dominio de este documento.
 
 El MVP actual continuará con las categorías de stock existentes y con las órdenes actuales de un único insumo.
 
@@ -142,7 +143,7 @@ No se implementarán solicitudes, notificaciones ni bandejas para Producción.
 | `MANUAL` | El encargado selecciona insumos y cantidades individualmente. |
 | `AJUSTE CONTROLADO` | El encargado modifica una cantidad calculada. Conserva cantidad calculada, cantidad final, usuario, fecha y motivo obligatorio. |
 
-## Fuera del MVP actual
+## Fuera del MVP anterior (restricciones vigentes salvo reactivación)
 
 - Cajas de embalaje como inventario.
 - Cálculo por lote de producción.
@@ -163,7 +164,7 @@ El MVP podrá operar con las categorías actuales de stock y con órdenes existe
 
 Las cajas de embalaje deberán administrarse temporalmente fuera del sistema hasta activar esta feature. El MVP **no** tendrá trazabilidad completa de cajas.
 
-## Condiciones para reactivar
+## Condiciones originales para reactivar (supersedidas por autorización explícita)
 
 PR-D1 podrá pasar de `DEFERRED` a `PLANNING` cuando estén cerrados:
 
@@ -174,7 +175,7 @@ PR-D1 podrá pasar de `DEFERRED` a `PLANNING` cuando estén cerrados:
 5. Flujo existente de órdenes probado de punta a punta.
 6. MVP desplegado o validado en ambiente piloto.
 
-## Próximo trabajo activo
+## Próximo trabajo activo histórico
 
 ### MVP-01 — Catálogo maestro de productos e importación
 
@@ -184,6 +185,5 @@ La carga inicial de cantidades reales queda para MVP-02, sobre productos existen
 
 ## Handoff
 
-- Estado de handoff: `DEFERRED`.
-- Próximo rol para esta feature: ninguno hasta que se cumplan las condiciones de reactivación.
-- Builder: **no autorizado**.
+- Estado de handoff anterior: `DEFERRED` (supersedido por autorización explícita del 2026-12-01).
+- Estado actual: implementación nativa Codex en `docs/features/DEPOSITO-CAJAS-MULTIINSUMO.md`.

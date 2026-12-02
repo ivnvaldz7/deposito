@@ -7,6 +7,7 @@ import type { Producto } from '../components/ProductoSelector'
 import { formatCantidad } from '../lib/format-units'
 import { ArrowDown, ArrowUp, Search, Calendar, ChevronLeft, ChevronRight, AlertTriangle } from 'lucide-react'
 import { sortProductsByNaturalPresentation } from '@/lib/natural-product-order'
+import { findApproximateMatches } from '@/lib/approximate-search'
 import {
   Table,
   TableHeader,
@@ -108,7 +109,7 @@ interface Filters {
   tipo: string
   producto: string
   tipoProducto: string     // '' | 'mp' | 'me'
-  categoria: string        // '' | 'estuche' | 'etiqueta' | 'frasco'
+  categoria: string        // '' | 'estuche' | 'etiqueta' | 'frasco' | 'material_empaque'
   desde: string
   hasta: string
 }
@@ -134,9 +135,10 @@ function FiltersBar({ filters, onChange }: FiltersBarProps) {
       return
     }
     try {
-      const data = await api.get<Producto[]>(`/productos?buscar=${encodeURIComponent(q)}`)
-      setSuggestions(sortProductsByNaturalPresentation(data, (producto) => producto.nombreCompleto).slice(0, 8))
-      setShowSuggestions(data.length > 0)
+      const data = await api.get<Producto[]>('/productos?activo=true')
+      const matches = findApproximateMatches(data, q, (producto) => `${producto.nombreCompleto} ${producto.codigo ?? ''}`, 8).matches
+      setSuggestions(sortProductsByNaturalPresentation(matches, (producto) => producto.nombreCompleto))
+      setShowSuggestions(matches.length > 0)
       setHighlightIdx(-1)
     } catch {
       // silencioso
@@ -277,6 +279,7 @@ function FiltersBar({ filters, onChange }: FiltersBarProps) {
             <option value="estuche">Estuches</option>
             <option value="etiqueta">Etiquetas</option>
             <option value="frasco">Frascos</option>
+            <option value="material_empaque">Material de empaque</option>
           </select>
         </div>
       )}

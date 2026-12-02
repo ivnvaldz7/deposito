@@ -1,6 +1,6 @@
 import { renderWithQueryClient as render } from '@/test-utils'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { aleBetApi } from '../../lib/api'
 import DashboardPage from '../DashboardPage'
@@ -50,11 +50,43 @@ describe('DashboardPage (Ale-Bet)', () => {
       expect(screen.getByText('Dashboard')).toBeInTheDocument()
     })
     expect(screen.getByText('3')).toBeInTheDocument()
-    expect(screen.getByText('8')).toBeInTheDocument()
-    expect(screen.getByText('45')).toBeInTheDocument()
-    expect(screen.getByText('Pendientes de remito')).toBeInTheDocument()
+    expect(screen.getAllByText('Cliente A')).toHaveLength(2)
+    expect(screen.getByText('Último pedido')).toBeInTheDocument()
+    expect(screen.queryByText('Pendientes de remito')).not.toBeInTheDocument()
+    expect(screen.queryByText('TOTAL PRODUCTOS')).not.toBeInTheDocument()
     expect(screen.queryByText('En armado')).not.toBeInTheDocument()
     expect(screen.getByText('Pedidos recientes')).toBeInTheDocument()
+    expect(screen.getByText('Últimos movimientos')).toBeInTheDocument()
+    expect(screen.getByText('Energizante 100 ML')).toBeInTheDocument()
+    expect(screen.getByText('Descuento por pedido')).toBeInTheDocument()
+  })
+
+  it('opens the critical-stock products in a modal over the dashboard', async () => {
+    vi.mocked(aleBetApi.dashboard).mockResolvedValue(createDashboardOverview())
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+
+    await screen.findByText('Stock crítico')
+    fireEvent.click(screen.getByRole('button', { name: /Stock crítico/i }))
+
+    expect(screen.getByRole('dialog', { name: 'Productos con stock crítico' })).toBeInTheDocument()
+    expect(screen.getByText('Producto crítico')).toBeInTheDocument()
+    expect(screen.getByText('20 / 100 uds')).toBeInTheDocument()
+  })
+
+  it('loads critical products through the existing products endpoint while an older dashboard API is still deployed', async () => {
+    vi.mocked(aleBetApi.dashboard).mockResolvedValue(createDashboardOverview({ productosCriticos: undefined }))
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue([{
+      id: 'prod-legacy', nombre: 'Producto de servidor anterior', sku: 'LEGACY', stockMinimo: 50,
+      unidadesPorCaja: 1, activo: true, stock: 12, fisico: 12, reservado: 0, disponible: 12,
+      stockTotal: 12, stockDeposito: 12, stockAcondicionado: 0, stockBajo: true,
+    }])
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+
+    await screen.findByText('Stock crítico')
+    fireEvent.click(screen.getByRole('button', { name: /Stock crítico/i }))
+
+    expect(await screen.findByText('Producto de servidor anterior')).toBeInTheDocument()
+    expect(screen.getByText('12 / 50 uds')).toBeInTheDocument()
   })
 
   it('keeps encargado on the general dashboard instead of the armador-only presentation', async () => {
@@ -69,6 +101,14 @@ describe('DashboardPage (Ale-Bet)', () => {
     expect(screen.queryByText('PENDIENTES DE TOMAR')).not.toBeInTheDocument()
   })
 
+  it('keeps the dashboard available while an older backend has not returned movement traceability yet', async () => {
+    vi.mocked(aleBetApi.dashboard).mockResolvedValue(createDashboardOverview({ movimientosRecientes: undefined }))
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>)
+
+    await screen.findByText('Últimos movimientos')
+    expect(screen.getByText('No hay movimientos de stock recientes.')).toBeInTheDocument()
+  })
+
   it('labels a pending Automation row by its documentary state, never by Armador workflow state', async () => {
     vi.mocked(aleBetApi.dashboard).mockResolvedValue(createDashboardOverview({
       pedidosRecientes: [{
@@ -76,7 +116,7 @@ describe('DashboardPage (Ale-Bet)', () => {
       }],
     }))
     render(<MemoryRouter><DashboardPage /></MemoryRouter>)
-    await screen.findByText('Cliente Automation')
+    await screen.findAllByText('Cliente Automation')
     expect(screen.getAllByText('Pendiente de remito')).toHaveLength(2)
     expect(screen.queryByText('APROBADO')).not.toBeInTheDocument()
     expect(screen.queryByText('Pendiente de armado')).not.toBeInTheDocument()
@@ -91,7 +131,7 @@ describe('DashboardPage (Ale-Bet)', () => {
       }],
     }))
     render(<MemoryRouter><DashboardPage /></MemoryRouter>)
-    await screen.findByText('Cliente reciente')
+    await screen.findAllByText('Cliente reciente')
     expect(screen.getAllByText('Despachado')).toHaveLength(2)
     expect(screen.queryByText('Pendiente de remito')).not.toBeInTheDocument()
   })

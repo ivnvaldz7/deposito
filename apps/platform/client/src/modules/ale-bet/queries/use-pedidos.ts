@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { aleBetApi } from '../lib/api'
 import type { CrearRemitoManualInput, Pedido, PedidoEstado, CreatePedidoInput, PedidoDisponibilidadStock, UpdatePedidoInput } from '../lib/api'
 import { productosKeys } from './use-productos'
@@ -6,6 +6,7 @@ import { productosKeys } from './use-productos'
 export const pedidosKeys = {
   all: ['ale-bet', 'pedidos'] as const,
   list: (filters?: { estado?: PedidoEstado; vendedorId?: string; bandeja?: 'FACTURACION' }) => [...pedidosKeys.all, 'list', filters] as const,
+  bandeja: (filters?: { bandeja?: 'FACTURACION' }) => [...pedidosKeys.all, 'bandeja', filters] as const,
   detail: (id: string) => [...pedidosKeys.all, 'detail', id] as const,
   disponibilidad: (id: string) => [...pedidosKeys.detail(id), 'disponibilidad-stock'] as const,
   manualRemitos: () => [...pedidosKeys.all, 'remitos-manuales'] as const,
@@ -69,6 +70,17 @@ export function usePedidos(filters?: { estado?: PedidoEstado; vendedorId?: strin
   })
 }
 
+export function usePedidosBandeja(filters?: { bandeja?: 'FACTURACION' }) {
+  return useInfiniteQuery({
+    queryKey: pedidosKeys.bandeja(filters),
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => aleBetApi.pedidos.bandeja({ ...filters, cursor: pageParam || undefined, limit: 50 }),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  })
+}
+
 export function usePedidoDetalle(id?: string) {
   return useQuery({
     queryKey: pedidosKeys.detail(id ?? ''),
@@ -111,6 +123,18 @@ export function useAmpliarPedidoConfirmado() {
   return useMutation({
     mutationFn: ({ id, expectedVersion, items, idempotencyKey }: { id: string; expectedVersion: number; items: Array<{ productoId: string; cantidad: number }>; idempotencyKey?: string }) =>
       aleBetApi.pedidos.ampliar(id, { expectedVersion, items }, idempotencyKey ? { idempotencyKey } : undefined),
+    onSuccess: (pedido) => {
+      invalidatePedido(qc, pedido)
+      invalidateProductos(qc)
+    },
+  })
+}
+
+export function useAjustarPedidoConfirmado() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, expectedVersion, items, motivo, idempotencyKey }: { id: string; expectedVersion: number; items: Array<{ productoId: string; cantidad: number }>; motivo?: string; idempotencyKey?: string }) =>
+      aleBetApi.pedidos.ajustar(id, { expectedVersion, items, motivo }, idempotencyKey ? { idempotencyKey } : undefined),
     onSuccess: (pedido) => {
       invalidatePedido(qc, pedido)
       invalidateProductos(qc)

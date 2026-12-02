@@ -229,7 +229,7 @@ describe('AUTOMATION-01 Slice 1', () => {
     expect(confirmed.body.pedido.items).toEqual([expect.objectContaining({ productoId: fixture.source.id, cantidad: 12 })])
   })
 
-  it('mantiene válida una selección Normal guardada antes del marcador persistente', async () => {
+  it('vuelve a pedir presentación en un borrador histórico sin una selección persistida', async () => {
     const fixture = await seedPresentationProduct()
     const created = await request(app).post('/api/ale-bet/automation/drafts').set('Authorization', fixture.auth)
       .send({ originalText: '12 AMINOÁCIDOS 1 L' }).expect(201)
@@ -247,7 +247,32 @@ describe('AUTOMATION-01 Slice 1', () => {
 
     const ready = await getEffective(created.body.id, fixture.auth)
     expect(selected.body.estado).toBe('READY')
-    expect(ready.effectiveSnapshot.lines[0]).toMatchObject({ productCandidate: { productId: fixture.source.id }, requiresReview: false, warnings: [] })
+    expect(ready.effectiveSnapshot.lines[0]).toMatchObject({ productCandidate: { productId: fixture.source.id }, requiresReview: true, warnings: ['PRESENTATION_REQUIRED'] })
+  })
+
+  it('exige presentación después de asignar manualmente un producto configurable', async () => {
+    const fixture = await seedPresentationProduct()
+    const created = await request(app).post('/api/ale-bet/automation/drafts').set('Authorization', fixture.auth)
+      .send({ originalText: '12 referencia manual sin producto' }).expect(201)
+    const customer = await request(app).put(`/api/ale-bet/automation/drafts/${created.body.id}`).set('Authorization', fixture.auth)
+      .send({ expectedVersion: created.body.version, clienteId: fixture.customer.id }).expect(200)
+    const beforeAssignment = await getEffective(created.body.id, fixture.auth)
+    const line = beforeAssignment.effectiveSnapshot.lines[0]
+
+    const assigned = await request(app).put(`/api/ale-bet/automation/drafts/${created.body.id}`).set('Authorization', fixture.auth)
+      .send({ expectedVersion: customer.body.version, line: { lineId: line.lineId, productId: fixture.source.id, unidades: 12 } }).expect(200)
+    const reviewed = await getEffective(created.body.id, fixture.auth)
+
+    expect(assigned.body.estado).toBe('DRAFT')
+    expect(reviewed.effectiveSnapshot.lines[0]).toMatchObject({
+      productCandidate: { productId: fixture.source.id },
+      requiresReview: true,
+      warnings: ['PRESENTATION_REQUIRED'],
+    })
+    expect(reviewed.presentationOptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ targetProductId: fixture.source.id, label: 'Normal' }),
+      expect.objectContaining({ targetProductId: fixture.equino.id, label: 'Equino' }),
+    ]))
   })
 
   it('no solicita una presentación para un producto que sólo tiene la regla Normal', async () => {
@@ -431,19 +456,20 @@ describe('AUTOMATION-01 Slice 1', () => {
     expect(await prisma.pedido.count()).toBe(0)
   })
 
-  it('rechaza guardar un alias con presentación incompatible y acepta la presentación correcta', async () => {
+  it('asigna el producto aunque un alias incompatible no pueda guardarse', async () => {
     const fixture = await seedB12Catalog()
     const created = await request(app).post('/api/ale-bet/automation/drafts').set('Authorization', fixture.auth)
       .send({ originalText: `Cliente: ${fixture.customer.nombre}\n240 b12b15 250ml` }).expect(201)
     const current = await getEffective(created.body.id, fixture.auth)
     const line = current.effectiveSnapshot.lines[0]
-    const rejected = await request(app).put(`/api/ale-bet/automation/drafts/${created.body.id}`).set('Authorization', fixture.auth)
-      .send({ expectedVersion: current.draft.version, line: { lineId: line.lineId, productId: fixture.product100.id, unidades: 240, rememberAlias: true } }).expect(409)
-    expect(rejected.body.error).toBe(`La presentación 250 ML no coincide con el producto seleccionado: ${fixture.product100.nombre}.`)
+    const assignedWithoutAlias = await request(app).put(`/api/ale-bet/automation/drafts/${created.body.id}`).set('Authorization', fixture.auth)
+      .send({ expectedVersion: current.draft.version, line: { lineId: line.lineId, productId: fixture.product100.id, unidades: 240, rememberAlias: true } }).expect(200)
+    expect(assignedWithoutAlias.body.aliasWarning).toContain('no se guardó el alias')
     expect(await prisma.productAlias.count({ where: { aliasNormalized: 'B12B15 250 ML' } })).toBe(0)
+    expect((await getEffective(created.body.id, fixture.auth)).effectiveSnapshot.lines[0]).toMatchObject({ productCandidate: { productId: fixture.product100.id } })
     const accepted = await request(app).put(`/api/ale-bet/automation/drafts/${created.body.id}`).set('Authorization', fixture.auth)
-      .send({ expectedVersion: current.draft.version, line: { lineId: line.lineId, productId: fixture.product250.id, unidades: 240, rememberAlias: true } }).expect(200)
-    expect(accepted.body.version).toBe(current.draft.version + 1)
+      .send({ expectedVersion: assignedWithoutAlias.body.version, line: { lineId: line.lineId, productId: fixture.product250.id, unidades: 240, rememberAlias: true } }).expect(200)
+    expect(accepted.body.version).toBe(assignedWithoutAlias.body.version + 1)
     expect(await prisma.productAlias.findUniqueOrThrow({ where: { aliasNormalized: 'B12B15 250 ML' } })).toMatchObject({ alias: 'b12b15 250ml', productId: fixture.product250.id })
   })
 
@@ -493,7 +519,7 @@ describe('AUTOMATION-01 Slice 1', () => {
     await request(app).post(`/api/ale-bet/automation/drafts/${created.body.id}/confirm`).set('Authorization', auth).set('Idempotency-Key', key)
       .send({ expectedVersion: edited.body.version + 1 }).expect(409)
     const pedido = await prisma.pedido.findUniqueOrThrow({ where: { id: confirmed.body.pedido.id }, include: { items: true, reservas: true } })
-    expect(pedido).toMatchObject({ estado: 'APROBADO', origen: 'AUTOMATION', vendedorId: null })
+    expect(pedido).toMatchObject({ estado: 'PENDIENTE_PRODUCCION', origen: 'AUTOMATION', vendedorId: null })
     expect(pedido.items).toHaveLength(1)
     expect(pedido.items[0]?.cantidad).toBe(12)
     expect(pedido.reservas).toHaveLength(0)
@@ -584,7 +610,7 @@ describe('AUTOMATION-01 Slice 1', () => {
         .set('Idempotency-Key', crypto.randomUUID()).send({ expectedVersion: pedido.version })
       expect([403, 409]).toContain(cancel.status)
     }
-    expect(await prisma.pedido.findUniqueOrThrow({ where: { id: pedido.id }, include: { items: true } })).toMatchObject({ origen: 'AUTOMATION', estado: 'APROBADO', version: pedido.version, items: [{ cantidad: 12 }] })
+    expect(await prisma.pedido.findUniqueOrThrow({ where: { id: pedido.id }, include: { items: true } })).toMatchObject({ origen: 'AUTOMATION', estado: 'PENDIENTE_PRODUCCION', version: pedido.version, items: [{ cantidad: 12 }] })
     expect((await prisma.saldoStock.findFirstOrThrow({ where: { loteId: fixture.lote.id } })).cantidad).toBe(108)
     expect(await prisma.reservaStock.count({ where: { pedidoId: pedido.id, estado: 'ACTIVA' } })).toBe(0)
     expect(await prisma.movimientoStock.count({ where: { pedidoId: pedido.id, tipo: 'SALIDA_PEDIDO' } })).toBe(0)

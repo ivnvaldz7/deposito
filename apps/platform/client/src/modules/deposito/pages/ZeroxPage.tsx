@@ -5,7 +5,9 @@ import { can } from '@/lib/permissions'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/Dialog'
 import { api, ApiError } from '../lib/api'
 import { toast } from '../lib/toast'
+import { findApproximateMatches } from '@/lib/approximate-search'
 import { crearClaveOperacion, useCrearMovimientoZerox, useZeroxMovimientos, useZeroxSaldos, zeroxParams, type ZeroxCategoria, type ZeroxFiltros, type ZeroxSaldo, type ZeroxTipo } from '../queries/use-zerox'
+import { ZeroxReposicionesPanel } from './ZeroxReposicionesPanel'
 
 function hoyLocal(): string {
   const hoy = new Date()
@@ -22,11 +24,13 @@ function fechaHora(iso: string): string {
 
 function MovimientoModal({ saldo, tipo, onClose }: { saldo: ZeroxSaldo; tipo: ZeroxTipo; onClose: () => void }) {
   const [cantidad, setCantidad] = useState('')
+  const [retirarTotalidad, setRetirarTotalidad] = useState(false)
   const [fechaMovimiento, setFechaMovimiento] = useState(hoyLocal)
   const [observacion, setObservacion] = useState('')
   const [claveOperacion] = useState(crearClaveOperacion)
   const mutation = useCrearMovimientoZerox()
-  const numero = Number(cantidad)
+  const cantidadSeleccionada = tipo === 'salida' && retirarTotalidad ? String(saldo.saldo) : cantidad
+  const numero = Number(cantidadSeleccionada)
   const invalido = !Number.isSafeInteger(numero) || numero <= 0 || (tipo === 'salida' && numero > saldo.saldo)
 
   async function guardar(event: FormEvent<HTMLFormElement>) {
@@ -50,8 +54,18 @@ function MovimientoModal({ saldo, tipo, onClose }: { saldo: ZeroxSaldo; tipo: Ze
       <form onSubmit={(event) => void guardar(event)} className="space-y-4">
         <label className="block space-y-1 text-sm text-on-surface-variant">
           <span>Cantidad (unidades)</span>
-          <input aria-label="Cantidad (unidades)" autoFocus type="number" min="1" step="1" max={tipo === 'salida' ? saldo.saldo : undefined} value={cantidad} onChange={(event) => setCantidad(event.target.value)} className="input-field w-full" required />
+          <input aria-label="Cantidad (unidades)" autoFocus type="number" min="1" step="1" max={tipo === 'salida' ? saldo.saldo : undefined} value={cantidadSeleccionada} onChange={(event) => setCantidad(event.target.value)} disabled={retirarTotalidad} className="input-field w-full disabled:cursor-not-allowed disabled:opacity-60" required />
         </label>
+        {tipo === 'salida' && <label className="flex cursor-pointer items-center gap-2 text-sm text-on-surface">
+          <input
+            aria-label="Retirar totalidad del saldo"
+            type="checkbox"
+            checked={retirarTotalidad}
+            onChange={(event) => setRetirarTotalidad(event.target.checked)}
+            className="size-4 accent-primary"
+          />
+          <span>Retirar totalidad ({saldo.saldo.toLocaleString('es-AR')} unidades)</span>
+        </label>}
         {tipo === 'salida' && numero > saldo.saldo && <p className="text-sm text-error">La salida supera el saldo en ZEROX.</p>}
         <label className="block space-y-1 text-sm text-on-surface-variant">
           <span>Fecha del movimiento</span>
@@ -94,7 +108,10 @@ export default function ZeroxPage() {
   }
   const movimientosQuery = useZeroxMovimientos(filtros, historialAbierto)
   const saldos = saldosQuery.data ?? []
-  const saldosVisibles = useMemo(() => saldos.filter((saldo) => `${saldo.nombre} ${saldo.codigo ?? ''}`.toLocaleLowerCase().includes(buscarSaldo.trim().toLocaleLowerCase())), [saldos, buscarSaldo])
+  const saldosVisibles = useMemo(
+    () => findApproximateMatches(saldos, buscarSaldo, (saldo) => `${saldo.nombre} ${saldo.codigo ?? ''}`).matches,
+    [saldos, buscarSaldo],
+  )
 
   function cambiarCategoria(next: ZeroxCategoria) {
     setCategoria(next)
@@ -153,6 +170,8 @@ export default function ZeroxPage() {
         </tbody></table>
       </div>}
     </section>
+
+    <ZeroxReposicionesPanel canManage={canManage} actorId={user?.id ?? user?.sub ?? 'sesion-desconocida'} />
 
     {historialAbierto && <Dialog open large ariaLabel="Historial auditable de ZEROX" onOpenChange={(open) => { if (!open) cerrarHistorial() }}>
       <DialogContent className="flex h-[92dvh] min-h-0 flex-col gap-4 overflow-y-auto md:h-full md:overflow-hidden">

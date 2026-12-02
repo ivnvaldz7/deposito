@@ -27,9 +27,9 @@ vi.mock('../../lib/api', () => ({
     dashboard: vi.fn(),
     productos: { list: vi.fn(), search: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), lotes: { list: vi.fn(), create: vi.fn(), update: vi.fn() } },
     clientes: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
-    pedidos: { list: vi.fn(), get: vi.fn(), disponibilidadStock: vi.fn(), create: vi.fn(), update: vi.fn(), ampliar: vi.fn(), aprobar: vi.fn(), tomar: vi.fn(), completarItem: vi.fn(), preparar: vi.fn(), cancelar: vi.fn(), confirmarCancelacion: vi.fn(), despachar: vi.fn(), devolver: vi.fn() },
+    pedidos: { list: vi.fn(), get: vi.fn(), disponibilidadStock: vi.fn(), create: vi.fn(), update: vi.fn(), ampliar: vi.fn(), ajustar: vi.fn(), aprobar: vi.fn(), tomar: vi.fn(), completarItem: vi.fn(), preparar: vi.fn(), cancelar: vi.fn(), confirmarCancelacion: vi.fn(), despachar: vi.fn(), devolver: vi.fn() },
     transportistas: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
-    remitos: { emitir: vi.fn(), anular: vi.fn(), pdf: vi.fn(), configuracion: vi.fn(), actualizarConfiguracion: vi.fn() },
+    remitos: { emitir: vi.fn(), anular: vi.fn(), pdf: vi.fn(), configuracion: vi.fn(), actualizarConfiguracion: vi.fn(), disponibilidadFaltantes: vi.fn(), completarFaltantes: vi.fn() },
     stock: { get: vi.fn(), movimientos: vi.fn() },
     historial: { list: vi.fn(), exportDownload: vi.fn() },
   },
@@ -101,6 +101,7 @@ describe('PedidoDetailPage', () => {
       createRemito({ estado: 'INVALIDADO', motivoInvalidacion: 'Error de carga', invalidadoAt: '2026-07-17T12:00:00.000Z' }),
     )
     vi.mocked(aleBetApi.remitos.pdf).mockResolvedValue(new Blob(['pdf']))
+    vi.mocked(aleBetApi.remitos.completarFaltantes).mockResolvedValue(createPedido({ origen: 'AUTOMATION', estado: 'DESPACHADO', version: 2 }) as Pedido)
     vi.mocked(aleBetApi.remitos.configuracion).mockResolvedValue({
       puntoVenta: '00001',
       proximoCorrelativo: 13216,
@@ -516,31 +517,39 @@ it('EN_ARMADO armador asignado: marca items, espera todos y prepara (MANUAL)', a
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Devolución registrada y stock repuesto')
   })
 
-  it('AUTOMATION confirmado: permite al administrador devolver el stock ya descontado', async () => {
+  it('AUTOMATION confirmado: permite al administrador corregir 25 unidades a 24 y reponer la diferencia', async () => {
     mockRol('admin')
     vi.mocked(aleBetApi.pedidos.get).mockResolvedValue(
-      createPedido({ origen: 'AUTOMATION', estado: 'APROBADO', aprobadoAt: '2026-10-01T09:13:00.000Z' }),
+      createPedido({
+        origen: 'AUTOMATION',
+        estado: 'APROBADO',
+        aprobadoAt: '2026-10-01T09:13:00.000Z',
+        items: [createPedidoItem({ cantidad: 25, producto: { id: 'prod-1', nombre: 'Producto A', sku: 'SKU-001', unidadesPorCaja: 24 } })],
+      }),
     )
-    vi.mocked(aleBetApi.pedidos.devolver).mockResolvedValue(
+    vi.mocked(aleBetApi.pedidos.ajustar).mockResolvedValue(
       createPedido({ origen: 'AUTOMATION', estado: 'APROBADO', version: 2 }),
     )
     renderDetalle()
     await screen.findByTestId('pedido-numero')
     expect(screen.getByText('Automation · Confirmado')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Registrar devolución' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Registrar devolución' }))
-    const devolucion = sheet()
-    fireEvent.click(within(devolucion).getByRole('button', { name: 'Sumar sueltos' }))
-    fireEvent.change(within(devolucion).getByLabelText(/^Motivo/), { target: { value: 'Devolución del cliente' } })
-    fireEvent.click(within(devolucion).getByRole('button', { name: 'Reponer stock' }))
-    await waitFor(() => expect(aleBetApi.pedidos.devolver).toHaveBeenCalledWith(
+    expect(screen.getByRole('button', { name: 'Ajustar pedido' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Registrar devolución' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agregar productos' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustar pedido' }))
+    const ajuste = sheet()
+    expect(within(ajuste).getByText('Actual: 25 un')).toBeInTheDocument()
+    fireEvent.click(within(ajuste).getByRole('button', { name: 'Quitar sueltos' }))
+    fireEvent.change(within(ajuste).getByLabelText(/^Motivo del ajuste/), { target: { value: 'Corrección de carga' } })
+    fireEvent.click(within(ajuste).getByRole('button', { name: 'Guardar ajuste' }))
+    await waitFor(() => expect(aleBetApi.pedidos.ajustar).toHaveBeenCalledWith(
       'pedido-1',
-      { expectedVersion: 1, items: [{ productoId: 'prod-1', cantidad: 1 }], motivo: 'Devolución del cliente' },
+      { expectedVersion: 1, items: [{ productoId: 'prod-1', cantidad: 24 }], motivo: 'Corrección de carga' },
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     ))
   })
 
-  it('AUTOMATION confirmado: permite sumar productos y descuenta solo el adicional', async () => {
+  it('AUTOMATION confirmado: permite sumar productos desde el mismo ajuste', async () => {
     mockRol('admin')
     vi.mocked(aleBetApi.pedidos.get).mockResolvedValue(
       createPedido({ origen: 'AUTOMATION', estado: 'APROBADO', aprobadoAt: '2026-10-01T09:13:00.000Z' }),
@@ -548,25 +557,88 @@ it('EN_ARMADO armador asignado: marca items, espera todos y prepara (MANUAL)', a
     vi.mocked(aleBetApi.productos.search).mockResolvedValue([
       createProductoSearchResult({ id: 'prod-2', nombre: 'Producto B', sku: 'SKU-002', unidadesPorCaja: 12 }),
     ])
-    vi.mocked(aleBetApi.pedidos.ampliar).mockResolvedValue(
+    vi.mocked(aleBetApi.pedidos.ajustar).mockResolvedValue(
       createPedido({ origen: 'AUTOMATION', estado: 'APROBADO', version: 2 }),
     )
     renderDetalle()
     await screen.findByTestId('pedido-numero')
-    fireEvent.click(screen.getByRole('button', { name: 'Modificar pedido' }))
-    const ampliacion = sheet()
-    fireEvent.change(within(ampliacion).getByLabelText('Buscar producto para sumar'), { target: { value: 'Producto B' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustar pedido' }))
+    const ajuste = sheet()
+    fireEvent.change(within(ajuste).getByLabelText('Agregar producto al pedido'), { target: { value: 'Producto B' } })
     await waitFor(() => expect(aleBetApi.productos.search).toHaveBeenCalledWith('Producto B'))
-    const resultados = screen.getByRole('region', { name: 'Resultados para sumar' })
+    const resultados = screen.getByRole('region', { name: 'Resultados para ajustar' })
     fireEvent.click(within(resultados).getByRole('button', { name: 'Agregar' }))
-    fireEvent.click(within(ampliacion).getByRole('button', { name: 'Confirmar ampliación' }))
+    fireEvent.click(within(ajuste).getByRole('button', { name: 'Guardar ajuste' }))
 
-    await waitFor(() => expect(aleBetApi.pedidos.ampliar).toHaveBeenCalledWith(
+    await waitFor(() => expect(aleBetApi.pedidos.ajustar).toHaveBeenCalledWith(
       'pedido-1',
-      { expectedVersion: 1, items: [{ productoId: 'prod-2', cantidad: 1 }] },
+      { expectedVersion: 1, items: [{ productoId: 'prod-1', cantidad: 10 }, { productoId: 'prod-2', cantidad: 1 }], motivo: undefined },
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     ))
-    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Pedido actualizado y stock adicional descontado')
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Pedido ajustado y stock reconciliado')
+  })
+
+  it('permite ajustar un Automation despachado sin entregas emitidas', async () => {
+    mockRol('admin')
+    vi.mocked(aleBetApi.pedidos.get).mockResolvedValue(
+      createPedido({ origen: 'AUTOMATION', estado: 'DESPACHADO', remitos: [] }),
+    )
+    renderDetalle()
+    await screen.findByTestId('pedido-numero')
+
+    expect(screen.getByRole('button', { name: 'Ajustar pedido' })).toBeInTheDocument()
+  })
+
+  it('permite emitir un remito de Automation ya descontado sin entregas previas', async () => {
+    mockRol('facturacion')
+    const pedido = createPedido({ origen: 'AUTOMATION', descuentoPorRemito: true, estado: 'DESPACHADO', remitos: [], cliente: createCliente({ direccion: 'Calle 1' }), items: [createPedidoItem({ cantidad: 10, cantidadEntregada: 10 })] })
+    vi.mocked(aleBetApi.pedidos.get).mockResolvedValue(pedido as Pedido)
+    renderDetalle()
+    expect(await screen.findByText(/El stock ya fue descontado/)).toBeInTheDocument()
+    const emitir = screen.getByRole('button', { name: 'Emitir remito' })
+    expect(emitir).toBeEnabled()
+    fireEvent.click(emitir)
+    await waitFor(() => expect(aleBetApi.remitos.emitir).toHaveBeenCalledWith('pedido-1', expect.objectContaining({ expectedVersion: 1 }), expect.objectContaining({ idempotencyKey: expect.any(String) })))
+  })
+
+  it('completa los faltantes de Automation descontando las unidades pendientes sin emitir remito', async () => {
+    mockRol('encargado')
+    vi.mocked(aleBetApi.pedidos.get).mockResolvedValue(createPedido({
+      origen: 'AUTOMATION',
+      descuentoPorRemito: true,
+      estado: 'PENDIENTE_PARCIAL',
+      remitos: [createRemito({ descuentoAprobadoAt: '2026-11-29T12:00:00.000Z', descuentoAprobadoPor: 'admin-1' })],
+      items: [createPedidoItem({ cantidad: 10, cantidadEntregada: 4 })],
+    }) as Pedido)
+    vi.mocked(aleBetApi.remitos.disponibilidadFaltantes).mockResolvedValue({
+      status: 'DISPONIBLE', stockTotal: 6, stockDeposito: 6, stockAcondicionado: 0, stockDisponiblePedido: 6,
+      allocations: [{ itemPedidoId: 'item-1', productoId: 'prod-1', loteId: 'lote-1', cantidad: 6 }],
+      lotes: [{ itemPedidoId: 'item-1', productoId: 'prod-1', loteId: 'lote-1', numero: 'L-001', fechaVencimiento: '2027-12-31T00:00:00.000Z', ubicacion: 'DEPOSITO', disponible: 6, vencido: false }],
+      transferencias: [], shortfall: 0, fingerprint: 'f'.repeat(64),
+    })
+    vi.mocked(aleBetApi.remitos.completarFaltantes).mockRejectedValueOnce(new Error('Respuesta interrumpida'))
+
+    renderDetalle()
+    fireEvent.click(await screen.findByRole('button', { name: 'Completar pedido y descontar stock' }))
+    const selector = await screen.findByRole('dialog', { name: 'Seleccionar lotes' })
+    fireEvent.click(within(selector).getByRole('button', { name: 'Completar pedido y descontar stock' }))
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Respuesta interrumpida'))
+    fireEvent.click(within(selector).getByRole('button', { name: 'Completar pedido y descontar stock' }))
+
+    await waitFor(() => expect(aleBetApi.remitos.completarFaltantes).toHaveBeenCalledWith(
+      'pedido-1',
+      {
+        expectedVersion: 1,
+        fingerprint: 'f'.repeat(64),
+        selecciones: [{ itemPedidoId: 'item-1', productoId: 'prod-1', loteId: 'lote-1', cantidad: 6 }],
+        transferencias: [],
+      },
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    ))
+    const calls = vi.mocked(aleBetApi.remitos.completarFaltantes).mock.calls
+    expect(calls[0]?.[2]?.idempotencyKey).toBe(calls[1]?.[2]?.idempotencyKey)
+    expect(aleBetApi.remitos.emitir).not.toHaveBeenCalled()
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Pedido despachado y stock descontado')
   })
 
   it('facturación emite entrega directa al cliente sin seleccionar transporte (AUTOMATION)', async () => {

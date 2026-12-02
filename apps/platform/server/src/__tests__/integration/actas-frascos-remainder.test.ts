@@ -58,7 +58,7 @@ describe('Actas de frascos preservan unidades sueltas — PostgreSQL integration
       data: { nombreBase: name, nombreCompleto: name, categoria: 'frasco', codigo: `FR-${crypto.randomUUID()}` },
     })
     const stock = await prisma.inventarioFrasco.create({
-      data: { productoId: product.id, articulo: name, unidadesPorCaja: 24, cantidadCajas, total },
+      data: { productoId: product.id, articulo: name, unidadesPorCaja: 24, cantidadCajas, unidadesSueltas: total % 24, total },
     })
     return { product, stock }
   }

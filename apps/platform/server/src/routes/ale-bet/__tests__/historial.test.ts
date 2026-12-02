@@ -1,4 +1,5 @@
 import request from 'supertest'
+import ExcelJS from 'exceljs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Express, NextFunction, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
@@ -174,6 +175,7 @@ describe('Ale-Bet Historial', () => {
       expect(res.body).toHaveLength(1)
       expect(res.body[0].numero).toBe('P-001')
       expect(res.body[0].clienteNombre).toBe('Cliente A')
+      expect(res.body[0].usuarioNombre).toBe('Vendedor A')
       expect(res.body[0].vendedorNombre).toBe('Vendedor A')
       expect(res.body[0].armadorNombre).toBe('Armador 1')
       expect(res.body[0].items).toHaveLength(1)
@@ -193,7 +195,7 @@ describe('Ale-Bet Historial', () => {
       expect(res.body).toEqual([])
     })
 
-    it('filters by estado, desde, hasta, vendedorId, clienteId', async () => {
+    it('filters by fecha, vendedor y cliente while ignoring the removed estado query', async () => {
       mockDb.pedido.findMany.mockResolvedValue([])
       mockDb.platformUser.findMany.mockResolvedValue([])
 
@@ -202,7 +204,7 @@ describe('Ale-Bet Historial', () => {
         .get('/api/ale-bet/historial')
         .set('Authorization', `Bearer ${signToken()}`)
         .query({
-          estado: 'APROBADO',
+          estado: 'DESPACHADO',
           desde: '2026-01-01',
           hasta: '2026-12-31',
           vendedorId: 'vend-1',
@@ -214,7 +216,6 @@ describe('Ale-Bet Historial', () => {
       expect(mockDb.pedido.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            estado: 'APROBADO',
             clienteId: 'cliente-1',
             vendedorId: 'vend-1',
             createdAt: expect.objectContaining({
@@ -267,15 +268,15 @@ describe('Ale-Bet Historial', () => {
       expect(res.body.error).toBe('Parámetro "hasta" inválido')
     })
 
-    it('returns 400 for invalid estado parameter', async () => {
+    it('ignores the removed estado parameter', async () => {
+      mockDb.pedido.findMany.mockResolvedValue([])
+      mockDb.platformUser.findMany.mockResolvedValue([])
       const app = await createTestApp()
-      const res = await request(app)
+      await request(app)
         .get('/api/ale-bet/historial')
         .set('Authorization', `Bearer ${signToken()}`)
         .query({ estado: 'INVALID' })
-        .expect(400)
-
-      expect(res.body.error).toBe('Parámetro "estado" inválido')
+        .expect(200)
     })
 
     it('returns 401 without token', async () => {
@@ -341,15 +342,65 @@ describe('Ale-Bet Historial', () => {
       )
     })
 
-    it('returns 400 when filter is invalid', async () => {
+    it('exports cards by order with typed dates and quantities under each client', async () => {
+      mockDb.pedido.findMany.mockResolvedValue([
+        {
+          id: 'ped-card',
+          numero: 'P-CARD',
+          estado: 'DESPACHADO',
+          createdAt: new Date('2026-10-23T10:00:00.000Z'),
+          clienteId: 'cliente-1',
+          vendedorId: null,
+          armadorId: null,
+          origen: 'AUTOMATION',
+          auditorias: [{ actorId: 'admin-1', accion: 'PEDIDO_CONFIRMADO_AUTOMATION', createdAt: new Date() }],
+          cliente: { id: 'cliente-1', nombre: 'Cliente A' },
+          items: [
+            { id: 'item-1', cantidad: 7, producto: { id: 'prod-1', nombre: 'Producto A' } },
+            { id: 'item-2', cantidad: 3, producto: { id: 'prod-2', nombre: 'Producto B' } },
+          ],
+        },
+      ])
+      mockDb.platformUser.findMany.mockResolvedValue([{ id: 'admin-1', nombre: 'Administrador' }])
+
       const app = await createTestApp()
       const res = await request(app)
         .get('/api/ale-bet/historial/export')
         .set('Authorization', `Bearer ${signToken()}`)
-        .query({ estado: 'INVALID' })
-        .expect(400)
+        .query({ clienteId: 'cliente-1', desde: '2026-10-01', hasta: '2026-10-31' })
+        .buffer(true)
+        .parse((response, callback) => {
+          const chunks: Buffer[] = []
+          response.on('data', (chunk: Buffer) => chunks.push(chunk))
+          response.on('end', () => callback(null, Buffer.concat(chunks)))
+        })
+        .expect(200)
 
-      expect(res.body.error).toBe('Parámetro "estado" inválido')
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.load(res.body)
+      const worksheet = workbook.getWorksheet('Historial')
+
+      expect(worksheet).toBeDefined()
+      expect(worksheet?.getCell('A1').value).toBe('Historial de pedidos')
+      expect(worksheet?.getCell('A4').value).toBe('Cliente: Cliente A')
+      expect(worksheet?.getCell('A5').value).toBe('Pedido P-CARD')
+      expect(worksheet?.getCell('D6').value).toBe('Administrador')
+      expect(worksheet?.getCell('B6').value).toBeInstanceOf(Date)
+      expect(worksheet?.getCell('A8').value).toBe('Producto A')
+      expect(worksheet?.getCell('D8').value).toBe(7)
+      expect(worksheet?.getCell('A9').value).toBe('Producto B')
+      expect(worksheet?.getCell('D9').value).toBe(3)
+    })
+
+    it('does not reject the removed estado filter', async () => {
+      mockDb.pedido.findMany.mockResolvedValue([])
+      mockDb.platformUser.findMany.mockResolvedValue([])
+      const app = await createTestApp()
+      await request(app)
+        .get('/api/ale-bet/historial/export')
+        .set('Authorization', `Bearer ${signToken()}`)
+        .query({ estado: 'INVALID' })
+        .expect(200)
     })
 
     it('returns 401 without token', async () => {

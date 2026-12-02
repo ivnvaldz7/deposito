@@ -1,7 +1,6 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { TrendingUp, TrendingDown, Scale, Activity, FileDown, BarChart2, Search, Check, Calendar } from 'lucide-react'
-import Fuse from 'fuse.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { toast } from '../lib/toast'
 import { PageHeader } from '../components/layout/PageHeader'
@@ -10,6 +9,7 @@ import { useProductos } from '../queries/use-productos'
 import type { Producto } from '../queries/use-productos'
 import type { Mercado } from '../components/inventory-shared/mercados'
 import type { MetricasData } from '../queries/use-metricas'
+import { findApproximateMatches } from '@/lib/approximate-search'
 
 // ─── Date Icon Button ───────────────────────────────────────────────────────
 
@@ -179,22 +179,10 @@ function ProductFilter({
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
-  const fuse = useMemo(
-    () =>
-      new Fuse(options, {
-        keys: ['nombreCompleto', 'codigo', 'mercado'],
-        threshold: 0.35,
-      }),
-    [options]
-  )
-
   const results = useMemo(() => {
     if (!query.trim()) return []
-    return fuse
-      .search(query.trim())
-      .slice(0, 8)
-      .map((result) => result.item)
-  }, [fuse, query])
+    return findApproximateMatches(options, query, (producto) => `${producto.nombreCompleto} ${producto.codigo ?? ''} ${producto.mercado ?? ''}`, 8).matches
+  }, [options, query])
 
   useEffect(() => {
     if (results.length > 0 && query.trim()) {

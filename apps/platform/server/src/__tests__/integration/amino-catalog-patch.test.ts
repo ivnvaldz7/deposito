@@ -25,7 +25,7 @@ describe('AMINOÁCIDOS catalog patch and transfer-rule initializer', () => {
 
   it('keeps PROD-02B quantities unchanged while renaming only the legacy canonical name', async () => {
     const rawManifest = await readFile(MANIFEST_PATH, 'utf8')
-    expect(createHash('sha256').update(rawManifest).digest('hex').toUpperCase()).toBe('20DDFD897E92C853335B0F435C12B9D4296F403B998D3AEECEAD88BBA9E7E94E')
+    expect(createHash('sha256').update(rawManifest.replace(/\r\n/g, '\n')).digest('hex').toUpperCase()).toBe('20DDFD897E92C853335B0F435C12B9D4296F403B998D3AEECEAD88BBA9E7E94E')
     const manifest = JSON.parse(rawManifest) as {
       corrections: { legacyAmino50Presentation: string }
       summary: { depositTotal: number; conditionedTotal: number; generalTotal: number }

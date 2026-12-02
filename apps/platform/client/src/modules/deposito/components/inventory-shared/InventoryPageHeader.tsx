@@ -71,6 +71,7 @@ export function InventoryPageHeader({
             onClick={stat.onClick}
             role={stat.onClick ? "button" : undefined}
             tabIndex={stat.onClick ? 0 : undefined}
+            aria-pressed={stat.onClick ? stat.active : undefined}
             onKeyDown={stat.onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); stat.onClick?.(); } } : undefined}
           >
             <div className="flex items-start justify-between">
