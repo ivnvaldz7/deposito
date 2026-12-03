@@ -1,5 +1,5 @@
 import { createOperationKey as crearClaveOperacion } from '@/lib/operation-key'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, ArrowRight, ArrowRightLeft, Boxes, ClipboardPenLine, PackageCheck, PackagePlus, PencilLine, Warehouse, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { type Producto, type LoteAdminStock } from '../lib/api'
@@ -13,6 +13,7 @@ interface GestionarStockModalProps {
   onClose: () => void
   initialLoteId?: string | null
   initialTransferOrigin?: 'DEPOSITO' | 'ACONDICIONADO' | null
+  productEditor?: ReactNode
 }
 
 type LotesTab = 'operables' | 'agotados'
@@ -85,7 +86,7 @@ function QuantityByBoxesFields({
   )
 }
 
-export function GestionarStockModal({ producto, onClose, initialLoteId = null, initialTransferOrigin = null }: GestionarStockModalProps) {
+export function GestionarStockModal({ producto, onClose, initialLoteId = null, initialTransferOrigin = null, productEditor }: GestionarStockModalProps) {
   // A zero balance remains traceable. The UI separates it from daily work and
   // exposes the latest exhausted lots only for deliberate replenishment.
   const { data: stockData, isLoading, error } = useProductoAdminStock(producto.id, { includeZero: true })
@@ -180,6 +181,7 @@ export function GestionarStockModal({ producto, onClose, initialLoteId = null, i
           <div className="flex shrink-0 items-center gap-2"><button type="button" onClick={() => setCreateLoteModal(true)} className="min-h-11 rounded-xl border border-primary px-3 font-body text-[12px] font-semibold text-primary hover:bg-primary/20">+ Nuevo lote</button><button type="button" onClick={onClose} aria-label="Cerrar gestión de stock" className="flex h-11 w-11 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface"><X className="h-5 w-5" /></button></div>
         </div>
         
+        {productEditor}
         <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-white/5 bg-surface-container/50 p-2 text-center sm:mt-6 sm:p-3">
           <div className="rounded-lg p-2">
             <p className="font-body text-[10px] font-medium uppercase tracking-wide text-on-surface-variant sm:text-[12px]">Total</p>

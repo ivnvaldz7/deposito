@@ -1,7 +1,8 @@
 import { useState, useEffect, Fragment } from 'react'
-import { ChevronDown, ChevronUp, FileDown } from 'lucide-react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useStockOverview } from '../queries'
-import { aleBetApi, type Producto } from '../lib/api'
+import { type Producto } from '../lib/api'
+import { StockPdfActions } from '../components/StockPdfActions'
 import { StockProductSearch, matchesStockProduct } from '../components/StockProductSearch'
 
 function LotesInline({ producto }: { producto: Producto }) {
@@ -46,7 +47,6 @@ export default function StockPage() {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [isMobile, setIsMobile] = useState(false)
-  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     const query = window.matchMedia?.('(max-width: 767px)')
@@ -61,23 +61,6 @@ export default function StockPage() {
     setExpandedRow((prev) => (prev === id ? null : id))
   }
 
-  async function exportPdf() {
-    setExporting(true)
-    try {
-      const blob = await aleBetApi.stock.exportPdf()
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `stock-producto-terminado-${new Date().toISOString().slice(0, 10)}.pdf`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
-    } finally {
-      setExporting(false)
-    }
-  }
-
   if (isLoading) return <p className="font-body text-sm text-on-surface-variant">Cargando stock...</p>
   if (error || !data) return <p className="font-body text-sm text-error">{error instanceof Error ? error.message : 'Error al cargar stock'}</p>
 
@@ -90,10 +73,7 @@ export default function StockPage() {
           <h1 className="text-[28px] font-bold tracking-tight text-on-surface">Stock</h1>
           <p className="font-body text-[13px] text-on-surface-variant">Visión consolidada de inventario</p>
         </div>
-        <button type="button" className="btn-secondary inline-flex min-h-11 items-center gap-2" onClick={() => void exportPdf()} disabled={exporting}>
-          <FileDown className="h-4 w-4" />
-          {exporting ? 'Generando PDF...' : 'Exportar PDF'}
-        </button>
+        <StockPdfActions />
       </div>
 
       <StockProductSearch productos={data.productos} placeholder="Buscar producto..." value={search} onChange={(value) => { setSearch(value); setSelectedProductId(null) }} onSelect={(product) => { setSearch(product.nombre); setSelectedProductId(product.id); setExpandedRow(product.id) }} />

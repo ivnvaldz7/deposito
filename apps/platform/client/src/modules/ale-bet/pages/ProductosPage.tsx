@@ -5,6 +5,7 @@ import { type Producto } from '../lib/api'
 import { useProductos, useCreateProducto, useUpdateProducto } from '../queries'
 import { toast } from '@/lib/toast'
 import { formatOptionalDate } from '../lib/logistics-display'
+import { ProductionLots } from '../components/ProductionLots'
 import { GestionarStockModal } from '../components/GestionarStockModal'
 import { HistorialLotesModal } from '../components/HistorialLotesModal'
 import { StockProductSearch, matchesStockProduct } from '../components/StockProductSearch'
@@ -85,75 +86,56 @@ function ProductoMobileCard({
   puedeGestionar,
   puedeGestionarStock,
   onToggle,
-  onGestionarStock,
+  onManage,
   onOpenLot,
-  onEdit,
 }: {
   producto: Producto
   expanded: boolean
   puedeGestionar: boolean
   puedeGestionarStock: boolean
   onToggle: () => void
-  onGestionarStock: (event: React.MouseEvent<HTMLButtonElement>) => void
+  onManage: () => void
   onOpenLot: (id: string, origin?: TransferOrigin) => void
-  onEdit: (event: React.MouseEvent<HTMLButtonElement>) => void
 }) {
   const lotesCount = producto.lotes?.filter((lote) => lote.activo).length ?? 0
   const hasActions = puedeGestionarStock || puedeGestionar
 
   return (
-    <article className="overflow-hidden rounded-2xl border border-white/10 bg-surface-container-high">
+    <article className="overflow-hidden rounded-xl border border-white/10 bg-surface-container-high">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full items-start justify-between gap-3 px-4 pb-3 pt-4 text-left btn-press"
+        className="flex w-full items-start justify-between gap-3 p-3 text-left btn-press"
       >
         <span className="min-w-0">
-          <span className="block truncate text-[16px] font-bold text-on-surface">{producto.nombre}</span>
+          <span className="block break-words text-[16px] font-bold text-on-surface">{producto.nombre}</span>
           <span className="mt-1 block font-body text-[12px] text-on-surface-variant">{lotesCount} {lotesCount === 1 ? 'lote activo' : 'lotes activos'}</span>
         </span>
         {expanded ? <ChevronUp className="mt-1 h-5 w-5 shrink-0 text-on-surface-variant" /> : <ChevronDown className="mt-1 h-5 w-5 shrink-0 text-on-surface-variant" />}
       </button>
 
-      <div className="grid grid-cols-3 border-y border-white/10 bg-surface-container-low/30 px-2 py-3 text-center">
+      <div className="grid grid-cols-2 gap-3 px-3 pb-3">
         <div>
           <p className="font-body text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">Depósito</p>
           <p className="mt-1 text-[17px] font-semibold text-sky-200">{producto.stockDeposito}</p>
         </div>
-        <div className="border-x border-white/10">
+        <div>
           <p className="font-body text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">Acond.</p>
           <p className="mt-1 text-[17px] font-semibold text-amber-200">{producto.stockAcondicionado}</p>
         </div>
-        <div>
-          <p className="font-body text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">Total</p>
-          <p className="mt-1 text-[17px] font-bold text-primary">{producto.stockTotal}</p>
-        </div>
       </div>
-      <div className="px-4 pt-3"><DistribucionStock deposito={producto.stockDeposito} acondicionado={producto.stockAcondicionado} /></div>
 
       {hasActions && (
-        <div className="flex gap-2 p-3">
-          {puedeGestionarStock && (
+        <div className="border-t border-white/10 px-3 py-2">
             <button
               type="button"
-              onClick={onGestionarStock}
-              className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-primary text-[13px] font-semibold text-primary btn-press"
+              onClick={onManage}
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-primary text-[13px] font-semibold text-primary btn-press"
             >
               <Package className="h-4 w-4" aria-hidden="true" />
-              Stock y lotes
+              Gestionar
             </button>
-          )}
-          {puedeGestionar && (
-            <button
-              type="button"
-              onClick={onEdit}
-              className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/10 px-4 text-[13px] font-semibold text-on-surface btn-press"
-            >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              Editar
-            </button>
-          )}
         </div>
       )}
       {expanded && <LotesInline producto={producto} onOpenLot={puedeGestionarStock ? onOpenLot : undefined} />}
@@ -164,6 +146,7 @@ function ProductoMobileCard({
 export default function ProductosPage() {
   const user = useAuthStore((state) => state.user)
   const puedeGestionar = can(user, 'ale-bet', 'productos.manage')
+  const puedeCrearLotes = can(user, 'ale-bet', 'stock.lots.create') && can(user, 'ale-bet', 'stock.lots.adjust')
   const puedeGestionarStock = can(user, 'ale-bet', 'stock.lots.create') || can(user, 'ale-bet', 'stock.lots.adjust')
 
   const { data: productos = [], isLoading, error } = useProductos()
@@ -174,7 +157,9 @@ export default function ProductosPage() {
   const [search, setSearch] = useState('')
   const [locationFilter, setLocationFilter] = useState('todas')
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
+  const [newAction, setNewAction] = useState<'closed' | 'choose' | 'production'>('closed')
   const [showModal, setShowModal] = useState(false)
+  const [editingInStock, setEditingInStock] = useState(false)
   const [editing, setEditing] = useState<Producto | null>(null)
   const [form, setForm] = useState<ProductForm>(EMPTY_PRODUCT_FORM)
   const [formError, setFormError] = useState<string | null>(null)
@@ -205,8 +190,8 @@ export default function ProductosPage() {
     setShowModal(true)
   }
 
-  function openEdit(p: Producto, e: React.MouseEvent) {
-    e.stopPropagation()
+  function openEdit(p: Producto, e?: React.MouseEvent) {
+    e?.stopPropagation()
     setEditing(p)
     setForm({ nombre: p.nombre, sku: p.sku, stockMinimo: p.stockMinimo == null ? '' : String(p.stockMinimo), unidadesPorCaja: String(p.unidadesPorCaja) })
     setFormError(null)
@@ -232,23 +217,38 @@ export default function ProductosPage() {
       } else {
         await createMutation.mutateAsync({ nombre: form.nombre, sku: form.sku, stockMinimo: stockMinimo ?? undefined, unidadesPorCaja: unidadesPorCaja! })
       }
-      setShowModal(false)
+      if (editingInStock) {
+        setStockProducto(current => current && current.id === editing?.id ? { ...current, nombre: form.nombre } : current)
+        toast.success('Producto actualizado')
+      } else setShowModal(false)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al guardar')
     }
   }
 
-  function openGestionarStock(p: Producto, e: React.MouseEvent) {
-    e.stopPropagation()
+  function openGestionarStock(p: Producto, e?: React.MouseEvent) {
+    e?.stopPropagation()
+    setEditingInStock(false)
     setStockLoteId(null)
     setStockTransferOrigin(null)
     setStockProducto(p)
   }
 
+  function openManage(p: Producto) {
+    if (!puedeGestionarStock) { openEdit(p); return }
+    openGestionarStock(p)
+    if (puedeGestionar) {
+      setEditing(p)
+      setForm({ nombre: p.nombre, sku: p.sku, stockMinimo: p.stockMinimo == null ? '' : String(p.stockMinimo), unidadesPorCaja: String(p.unidadesPorCaja) })
+      setFormError(null)
+      setEditingInStock(true)
+    }
+  }
+
   if (isLoading) return <p className="font-body text-sm text-on-surface-variant">Cargando productos...</p>
   if (error) return <p className="font-body text-sm text-error">{error instanceof Error ? error.message : 'Error al cargar productos'}</p>
 
-  const locationProducts = productos.filter((p) => locationFilter === 'todas' || (locationFilter === 'deposito' ? p.stockDeposito > 0 : p.stockAcondicionado > 0))
+  const locationProducts = productos.filter((p) => isMobile || locationFilter === 'todas' || (locationFilter === 'deposito' ? p.stockDeposito > 0 : p.stockAcondicionado > 0))
   const filtered = locationProducts.filter((p) => selectedProductId ? p.id === selectedProductId : matchesStockProduct(p, search))
   const productsInDeposito = filtered.filter((p) => p.stockDeposito > 0).length
   const productsInAcondicionado = filtered.filter((p) => p.stockAcondicionado > 0).length
@@ -261,11 +261,20 @@ export default function ProductosPage() {
           <h1 className="text-[24px] font-bold tracking-tight text-on-surface sm:text-[28px]">Productos</h1>
           <p className="font-body text-[13px] text-on-surface-variant">Consultá dónde está el stock y gestioná cada lote.</p>
         </div>
-        {puedeGestionar && (
-          <button type="button" onClick={openCreate} className="group inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl bg-primary py-2 pl-2 pr-4 font-body text-[13px] font-bold text-on-primary shadow-sm transition hover:bg-primary-dim focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary btn-press">
+        {(puedeGestionar || puedeCrearLotes) && (
+          <div className="relative">
+          <button type="button" aria-expanded={newAction === 'choose'} onClick={() => {
+            if (!puedeCrearLotes) { openCreate(); return }
+            setNewAction(newAction === 'choose' ? 'closed' : puedeGestionar ? 'choose' : 'production')
+          }} className="group inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-xl bg-primary py-2 pl-2 pr-4 font-body text-[13px] font-bold text-on-primary shadow-sm transition hover:bg-primary-dim focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary btn-press">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-on-primary/10 transition group-hover:bg-on-primary/20"><Plus size={18} strokeWidth={2.5} aria-hidden="true" /></span>
-            <span>Nuevo producto</span>
+            <span>{puedeGestionar ? 'Nuevo producto' : 'Nuevo lote'}</span>
           </button>
+          {newAction === 'choose' && <div role="group" aria-label="Crear producto o lote" className="absolute right-0 z-20 mt-2 grid w-64 gap-1 rounded-xl border border-white/10 bg-surface-container p-2 shadow-xl">
+            <button type="button" className="min-h-11 rounded-lg px-3 text-left text-sm text-on-surface hover:bg-surface-container-high" onClick={() => setNewAction('production')}>Nuevo lote de producción</button>
+            <button type="button" className="min-h-11 rounded-lg px-3 text-left text-sm text-on-surface hover:bg-surface-container-high" onClick={() => { setNewAction('closed'); openCreate() }}>Nuevo producto de catálogo</button>
+          </div>}
+          </div>
         )}
       </div>
 
@@ -276,18 +285,18 @@ export default function ProductosPage() {
         }
         .stock-metric-value { animation: stock-metric-change 320ms ease-out both; }
       }`}</style>
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      {!isMobile && <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         {[
           { label: 'Productos visibles', value: filtered.length, color: 'text-on-surface', icon: Package, iconClass: 'bg-primary/10 text-primary', detail: 'según filtros' },
           { label: 'Con stock en Depósito', value: productsInDeposito, color: 'text-sky-200', icon: Warehouse, iconClass: 'bg-sky-400/10 text-sky-200', detail: 'productos' },
           { label: 'Con stock en Acondicionado', value: productsInAcondicionado, color: 'text-amber-200', icon: PackageCheck, iconClass: 'bg-amber-400/10 text-amber-200', detail: 'productos' },
           { label: 'Sin stock', value: productsWithoutStock, color: 'text-on-surface', icon: AlertTriangle, iconClass: 'bg-white/5 text-on-surface-variant', detail: 'productos' },
         ].map((item) => <div key={item.label} className="rounded-xl border border-white/10 bg-surface-container-high px-4 py-3"><div className="flex items-start justify-between gap-2"><p className="font-body text-[11px] font-semibold uppercase tracking-wide text-on-surface-variant">{item.label}</p><span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${item.iconClass}`}><item.icon size={16} aria-hidden="true" /></span></div><p className={`mt-1 text-[24px] font-bold tabular-nums ${item.color}`}><span key={item.value} className="stock-metric-value inline-block">{item.value.toLocaleString('es-AR')}</span> <span className="text-[11px] font-normal text-on-surface-variant">{item.detail === 'productos' && item.value === 1 ? 'producto' : item.detail}</span></p></div>)}
-      </div>
+      </div>}
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
         <StockProductSearch productos={locationProducts} value={search} onChange={(value) => { setSearch(value); setSelectedProductId(null) }} onSelect={(product) => { setSearch(product.nombre); setSelectedProductId(product.id) }} />
-        <select aria-label="Filtrar ubicación" value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)} className="min-h-11 rounded-xl border border-white/10 bg-surface-container-high px-3 text-[13px] text-on-surface"><option value="todas">Ubicación: Todas</option><option value="deposito">Con stock en Depósito</option><option value="acondicionado">Con stock en Acondicionado</option></select>
+        {!isMobile && <select aria-label="Filtrar ubicación" value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)} className="min-h-11 rounded-xl border border-white/10 bg-surface-container-high px-3 text-[13px] text-on-surface"><option value="todas">Ubicación: Todas</option><option value="deposito">Con stock en Depósito</option><option value="acondicionado">Con stock en Acondicionado</option></select>}
         {puedeGestionarStock && (
           <button
             onClick={() => setShowHistorialModal(true)}
@@ -298,11 +307,11 @@ export default function ProductosPage() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px] text-on-surface-variant" aria-label="Referencias de distribución">
+      {!isMobile && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px] text-on-surface-variant" aria-label="Referencias de distribución">
         <span><span aria-hidden="true" className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full bg-sky-300" />Depósito</span>
         <span><span aria-hidden="true" className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full bg-amber-300" />Acondicionado</span>
         <span>La barra muestra la proporción en cada sector.</span>
-      </div>
+      </div>}
 
       {filtered.length === 0 ? (
         <p className="rounded-xl border border-dashed border-white/10 px-5 py-10 text-center font-body text-[13px] text-on-surface-variant">
@@ -318,9 +327,8 @@ export default function ProductosPage() {
               puedeGestionar={puedeGestionar}
               puedeGestionarStock={puedeGestionarStock}
               onToggle={() => toggleRow(producto.id)}
-              onGestionarStock={(event) => openGestionarStock(producto, event)}
+              onManage={() => openManage(producto)}
               onOpenLot={(id, origin) => { setStockLoteId(id); setStockTransferOrigin(origin ?? null); setStockProducto(producto) }}
-              onEdit={(event) => openEdit(producto, event)}
             />
           ))}
         </div>
@@ -422,6 +430,8 @@ export default function ProductosPage() {
         </div>
       )}
 
+      {newAction === 'production' && <ProductionLots close={() => setNewAction('closed')} />}
+
       {/* Producto modal */}
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-5" onClick={() => setShowModal(false)}>
@@ -476,7 +486,13 @@ export default function ProductosPage() {
           producto={stockProducto} 
           initialLoteId={stockLoteId}
           initialTransferOrigin={stockTransferOrigin}
-          onClose={() => { setStockProducto(null); setStockLoteId(null); setStockTransferOrigin(null) }}
+          productEditor={isMobile && editingInStock && puedeGestionar ? <section aria-label="Editar datos del producto" className="mt-4 space-y-3 rounded-xl border border-white/10 p-3">
+            <label className="block font-body text-[12px] text-on-surface-variant">Nombre del producto<input aria-label="Nombre del producto" value={form.nombre} onChange={event => setForm({ ...form, nombre: event.target.value })} className="input-field mt-1 w-full text-[16px]" /></label>
+            <label className="block font-body text-[12px] text-on-surface-variant">Stock mínimo<input aria-label="Stock mínimo" type="number" min={0} value={form.stockMinimo} onChange={event => setForm({ ...form, stockMinimo: event.target.value })} className="input-field mt-1 w-full text-[16px]" /></label>
+            {formError && <p role="alert" className="text-xs text-error">{formError}</p>}
+            <button type="button" disabled={updateMutation.isPending} onClick={handleSave} className="min-h-11 w-full rounded-xl border border-primary px-3 text-[13px] font-semibold text-primary disabled:opacity-50">Guardar producto</button>
+          </section> : undefined}
+          onClose={() => { setStockProducto(null); setStockLoteId(null); setStockTransferOrigin(null); setEditingInStock(false) }}
         />
       )}
 

@@ -1,8 +1,9 @@
 import { renderWithQueryClient as render } from '@/test-utils'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { apiClient } from '@/lib/api-client'
 import { aleBetApi } from '../../lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { createMockUser } from '@/test-utils'
@@ -42,9 +43,94 @@ function renderPage() {
 }
 
 describe('ProductosPage', () => {
+  beforeAll(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', '') } })
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute('open') } })
+  })
   beforeEach(() => {
     vi.clearAllMocks()
     mockRol('admin')
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  function mobileViewport() {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  }
+
+  it('en móvil usa las tarjetas compactas sin resumen, ubicación, barras ni total', async () => {
+    mobileViewport()
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue(createProductoList())
+    renderPage()
+    const cards = await screen.findByTestId('productos-mobile')
+    expect(screen.queryByText('Productos visibles')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Filtrar ubicación')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Referencias de distribución')).not.toBeInTheDocument()
+    expect(within(cards).queryByText('Total')).not.toBeInTheDocument()
+    expect(within(cards).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(cards).getAllByRole('button', { name: 'Gestionar' })).toHaveLength(2)
+    expect(within(cards).queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Buscar producto o lote con stock...'), { target: { value: 'Producto A' } })
+    expect(within(cards).getByText('Producto A')).toBeInTheDocument()
+    expect(within(cards).queryByText('Producto B')).not.toBeInTheDocument()
+  })
+
+  it('Gestionar reúne la edición y los lotes y guarda por el contrato existente', async () => {
+    mobileViewport()
+    const producto = createProducto({ nombre: 'Producto A' })
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue([producto])
+    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue({ lotes: [createLote({ numero: 'AM0140', stockDeposito: 10, stockTotal: 10 })], ubicaciones: [] })
+    vi.mocked(aleBetApi.productos.update).mockResolvedValue({ ...producto, nombre: 'Nombre actualizado' })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Gestionar' }))
+    const editor = await screen.findByRole('region', { name: 'Editar datos del producto' })
+    expect(screen.getByText('LOTE AM0140')).toBeInTheDocument()
+    fireEvent.change(within(editor).getByLabelText('Nombre del producto'), { target: { value: 'Nombre actualizado' } })
+    fireEvent.click(within(editor).getByRole('button', { name: 'Guardar producto' }))
+    await waitFor(() => expect(aleBetApi.productos.update).toHaveBeenCalledWith(producto.id, { nombre: 'Nombre actualizado', stockMinimo: producto.stockMinimo ?? null }))
+  })
+
+  it('en móvil conserva la gestión de lotes sin habilitar edición para encargado', async () => {
+    mobileViewport()
+    mockRol('encargado')
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue(createProductoList())
+    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue({ lotes: [createLote({ numero: 'AM0140', stockDeposito: 10, stockTotal: 10 })], ubicaciones: [] })
+    renderPage()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Gestionar' }))[0])
+    await screen.findByText('LOTE AM0140')
+    expect(screen.queryByRole('region', { name: 'Editar datos del producto' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Guardar producto' })).not.toBeInTheDocument()
+  })
+
+  it('un guardado pendiente de otro producto no cambia la gestión abierta después', async () => {
+    mobileViewport()
+    const [first, second] = createProductoList()
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue([first, second])
+    vi.mocked(aleBetApi.productos.stock.get).mockResolvedValue({ lotes: [], ubicaciones: [] })
+    let finishSave: ((value: typeof first) => void) | undefined
+    vi.mocked(aleBetApi.productos.update).mockImplementation(() => new Promise(resolve => { finishSave = resolve }))
+    renderPage()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Gestionar' }))[0])
+    fireEvent.change(await screen.findByLabelText('Nombre del producto'), { target: { value: 'Nombre actualizado de A' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar producto' }))
+    await waitFor(() => expect(finishSave).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar gestión de stock' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Gestionar' })[1])
+    expect(await screen.findByRole('heading', { name: second.nombre })).toBeInTheDocument()
+    finishSave?.({ ...first, nombre: 'Nombre actualizado de A' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar producto' })).toBeEnabled())
+    expect(screen.getByRole('heading', { name: second.nombre })).toBeInTheDocument()
+    expect(screen.getByLabelText('Nombre del producto')).toHaveValue(second.nombre)
+  })
+
+  it('en móvil sin permisos permite leer lotes pero no muestra Gestionar', async () => {
+    mobileViewport()
+    mockRol('vendedor')
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue([createProducto({ lotes: [createLote({ numero: 'AM0140' })] })])
+    renderPage()
+    const cards = await screen.findByTestId('productos-mobile')
+    expect(within(cards).queryByRole('button', { name: 'Gestionar' })).not.toBeInTheDocument()
+    fireEvent.click(within(cards).getByRole('button'))
+    expect(screen.getByText('LOTE AM0140')).toBeInTheDocument()
   })
 
   it('muestra conteos por ubicación desde el inicio y los actualiza con los filtros', async () => {
@@ -64,6 +150,47 @@ describe('ProductosPage', () => {
     expect(metric('Productos visibles')).toHaveTextContent('1')
     expect(metric('Con stock en Acondicionado')).toHaveTextContent('1 producto')
     expect(metric('Sin stock')).toHaveTextContent('0 productos')
+  })
+
+
+  it('abre el alta de producción desde Nuevo producto y conserva el mismo intento al reintentar varias presentaciones', async () => {
+    vi.mocked(aleBetApi.productos.list).mockResolvedValue(createProductoList())
+    const catalog = vi.spyOn(apiClient, 'get').mockResolvedValue([
+      { id: 'plus-250', nombre: 'OLIVITASAN PLUS 250 ML', prefijoLote: 'PL' },
+      { id: 'plus-500', nombre: 'OLIVITASAN PLUS 500 ML', prefijoLote: 'PL' },
+    ])
+    const save = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(new Error('Sin conexión')).mockResolvedValue({ lotes: [] })
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Nuevo producto' }))
+    await user.click(screen.getByRole('button', { name: 'Nuevo lote de producción' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Nuevo lote de producción' })
+    await waitFor(() => expect(catalog).toHaveBeenCalledWith('/ale-bet/productos/produccion/catalogo'))
+    fireEvent.change(within(dialog).getByLabelText('Mes de producción'), { target: { value: '2026-12' } })
+    await user.type(within(dialog).getByLabelText('Producto y presentación'), 'OLIVITASAN PLUS 250 ML')
+    expect(within(dialog).getByLabelText('Número de lote')).toHaveValue('PL')
+    await user.type(within(dialog).getByLabelText('Número de lote'), '0630')
+    await user.type(within(dialog).getByLabelText('Cantidad (uds)'), '120')
+    await user.click(within(dialog).getByRole('button', { name: '+ Agregar renglón' }))
+    await user.type(within(dialog).getAllByLabelText('Producto y presentación')[1], 'OLIVITASAN PLUS 500 ML')
+    await user.type(within(dialog).getAllByLabelText('Número de lote')[1], '0630')
+    await user.type(within(dialog).getAllByLabelText('Cantidad (uds)')[1], '240')
+    await user.selectOptions(within(dialog).getAllByLabelText('Ubicación')[1], 'DEPOSITO')
+    await user.click(within(dialog).getByRole('button', { name: 'Revisar ingreso' }))
+    expect(save).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Confirmar ingreso' }))
+    await screen.findByText('Sin conexión')
+    await user.click(screen.getByRole('button', { name: 'Confirmar ingreso' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[0][0]).toBe('/ale-bet/productos/produccion/altas')
+    expect(save.mock.calls[0][1]).toEqual({ mes: '2026-12', lineas: [
+      { productoId: 'plus-250', numero: 'PL0630', real: 120, ubicacion: 'ACONDICIONADO' },
+      { productoId: 'plus-500', numero: 'PL0630', real: 240, ubicacion: 'DEPOSITO' },
+    ] })
+    expect(save.mock.calls[1]).toEqual(save.mock.calls[0])
+    catalog.mockRestore()
+    save.mockRestore()
   })
 
   it('uses the canonical stock adjustment permission', () => {
@@ -187,7 +314,7 @@ describe('ProductosPage', () => {
 
     expect(dialog).toBeVisible()
     expect(container.contains(dialog)).toBe(false)
-    expect(within(dialog).getByText('Seleccione un producto para ver el historial de sus lotes.')).toBeInTheDocument()
+    expect(within(dialog).getByText('Seleccione un producto o busque un lote en todos los productos.')).toBeInTheDocument()
   })
 
   it('usuario con full grants (admin): ve acciones de productos y de stock, sin eliminar el catálogo', async () => {
@@ -231,6 +358,7 @@ describe('ProductosPage', () => {
     })
     
     fireEvent.click(screen.getByRole('button', { name: 'Nuevo producto' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Nuevo producto de catálogo' }))
     
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Nuevo producto' })).toBeInTheDocument()
@@ -248,6 +376,7 @@ describe('ProductosPage', () => {
 
     await screen.findByText('Productos')
     await user.click(screen.getByRole('button', { name: 'Nuevo producto' }))
+    await user.click(screen.getByRole('button', { name: 'Nuevo producto de catálogo' }))
     const inputs = screen.getAllByRole('spinbutton')
     const stockMinimo = inputs[0]
     const unidadesPorCaja = inputs[1]

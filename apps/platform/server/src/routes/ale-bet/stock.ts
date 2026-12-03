@@ -100,7 +100,7 @@ router.get('/export.pdf', requireApp('ale-bet'), requirePermission('ale-bet', 's
     res.setHeader('Content-Type', 'application/pdf')
     res.setHeader('Content-Disposition', `attachment; filename="stock-producto-terminado-${filenameDate}.pdf"`)
     document.pipe(res)
-    renderStockPdf(document as unknown as import('./stock-pdf').StockPdfDocument, input)
+    renderStockPdf(document, input)
     document.end()
   } catch {
     if (!res.headersSent) res.status(500).json({ error: 'No se pudo exportar el stock' })

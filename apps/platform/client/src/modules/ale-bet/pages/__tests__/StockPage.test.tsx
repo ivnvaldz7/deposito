@@ -14,7 +14,7 @@ vi.mock('../../lib/api', () => ({
     productos: { list: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), lotes: { list: vi.fn(), create: vi.fn() }, stock: { get: vi.fn(), lotes: { create: vi.fn(), ajuste: vi.fn() } } },
     clientes: { list: vi.fn(), create: vi.fn(), update: vi.fn() },
     pedidos: { list: vi.fn(), create: vi.fn(), aprobar: vi.fn(), tomar: vi.fn(), completarItem: vi.fn(), cancelar: vi.fn() },
-    stock: { get: vi.fn(), movimientos: vi.fn() },
+    stock: { get: vi.fn(), movimientos: vi.fn(), exportPdf: vi.fn() },
     historial: { list: vi.fn(), exportDownload: vi.fn() },
   },
 }))
@@ -46,6 +46,16 @@ describe('StockPage', () => {
     expect(await screen.findByText('Producto A')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /apertura/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/saldo de apertura/i)).not.toBeInTheDocument()
+  })
+
+  it('opens file sharing from the actual Stock page', async () => {
+    vi.mocked(aleBetApi.stock.get).mockResolvedValue(createStockOverview())
+    vi.mocked(aleBetApi.stock.exportPdf).mockResolvedValue(new Blob(['%PDF-test'], { type: 'application/pdf' }))
+    render(<MemoryRouter><StockPage /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Compartir por WhatsApp' }))
+    expect(await screen.findByRole('dialog', { name: 'Compartir stock' })).toBeInTheDocument()
+    expect(aleBetApi.stock.exportPdf).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Exportar PDF' })).toBeInTheDocument()
   })
 
   it('renders operational lots and never restores a zero lot from the UI', async () => {

@@ -12,12 +12,12 @@ class RecordingDocument implements StockPdfDocument {
   fill() { return this }
   text(value: string) { this.texts.push(value); return this }
   addPage() { this.pages += 1; return this }
-  bufferedPageRange() { return { start: 0, count: this.pages } }
+  heightOfString() { return 10.5 }
   switchToPage() { return this }
 }
 
 describe('finished stock PDF', () => {
-  it('keeps only physical lots and reports both locations, expiration, and totals', () => {
+  it('keeps physical lots, both locations and expiration without total columns', () => {
     const input = buildStockPdfInput([{
       id: 'product-1',
       nombre: 'AMANTINA 250 ML',
@@ -40,6 +40,36 @@ describe('finished stock PDF', () => {
     expect(document.texts.join('\n')).toContain('STOCK DE PRODUCTO TERMINADO')
     expect(document.texts.join('\n')).toContain('AM0141')
     expect(document.texts.join('\n')).toContain('VENCIMIENTO')
-    expect(document.texts.join('\n')).toContain('TOTAL GENERAL')
+    expect(document.texts).toContain('75')
+    expect(document.texts).toContain('12')
+    expect(document.texts).not.toContain('Laboratorios ALE - BET')
+    expect(document.texts).not.toContain('ALE-BET / LOGÍSTICA')
+    expect(document.texts).not.toContain(input.generado)
+    expect(document.texts.join('\n')).not.toMatch(/TOTAL|Página|Detalle por lote/)
+
+  })
+})
+
+
+describe('stock PDF pagination', () => {
+  it('fits 55 normal rows on one A4 and keeps zeros visible', () => {
+    const document = new RecordingDocument()
+    renderStockPdf(document, { generado: '03/12/2026', productos: [{ nombre: 'OLIVITASAN PLUS 500 ML',
+      lotes: Array.from({ length: 55 }, (_, i) => ({ numero: `PL${i}`, vencimiento: '30/11/2028', deposito: 2, acondicionado: 0, total: 2 })),
+    }] })
+    expect(document.pages).toBe(1)
+    expect(document.texts.filter(text => text === '0')).toHaveLength(55)
+    expect(document.texts.filter(text => text === 'PRODUCTO / PRESENTACIÓN')).toHaveLength(1)
+  })
+
+  it('repeats only the compact header without dropping rows when the list grows', () => {
+    const document = new RecordingDocument()
+    renderStockPdf(document, { generado: '03/12/2026', productos: [{ nombre: 'OLIVITASAN PLUS 500 ML',
+      lotes: Array.from({ length: 165 }, (_, i) => ({ numero: `PL${i}`, vencimiento: '30/11/2028', deposito: i, acondicionado: 0, total: i })),
+    }] })
+    expect(document.pages).toBe(3)
+    expect(document.texts.filter(text => text === 'PRODUCTO / PRESENTACIÓN')).toHaveLength(3)
+    expect(document.texts).not.toContain('Laboratorios ALE - BET')
+    for (let i = 0; i < 165; i++) expect(document.texts).toContain(`PL${i}`)
   })
 })
