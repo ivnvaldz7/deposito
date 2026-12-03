@@ -48,3 +48,7 @@ Un cambio en la pantalla de Proveedores que cambie `DashboardPage.tsx`, otra pá
 ## Estado
 
 Implementado; pendiente revisión operativa del próximo cambio de sección real.
+
+## Movimientos identificados por categoría (03/12/2026)
+
+Los movimientos recientes muestran la leyenda en mayúsculas con el orden TIPO | NOMBRE | PRESENTACIÓN, tanto en escritorio como en celular: por ejemplo, `ESTUCHE OLIVITASAN PLUS 500 ML` o `FRASCO MARRÓN 500 ML`. Las drogas muestran solo su nombre, sin el prefijo DROGA (por ejemplo, `TWEEN` o `VITAMINA E`). La categoría proviene de la API y la presentación ya forma parte del nombre registrado; las cantidades del historial se conservan.

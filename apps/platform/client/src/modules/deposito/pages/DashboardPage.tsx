@@ -27,6 +27,18 @@ export function formatProductName(productName: string): string {
   return productName.replace(/\bcm3\b/gi, 'cm³').replace(/cm³/gi, 'cm³')
 }
 
+const CATEGORIA_LABELS: Record<string, string> = {
+  droga: '',
+  estuche: 'ESTUCHE',
+  etiqueta: 'ETIQUETA',
+  frasco: 'FRASCO',
+  material_empaque: 'MATERIAL DE EMPAQUE',
+}
+
+function formatMovementName(productName: string, categoria = ''): string {
+  return `${CATEGORIA_LABELS[categoria] ?? categoria.toLocaleUpperCase('es-AR')} ${formatProductName(productName)}`.trim()
+}
+
 type TipoConfig = {
   label: string
   icon: LucideIcon
@@ -162,7 +174,7 @@ export default function DashboardPage() {
             <div className="divide-y divide-white/5 md:hidden">
               {stats.ultimosMovimientos.length === 0 ? <p className="p-6 text-center text-xs text-on-surface-variant">Sin movimientos registrados.</p> : stats.ultimosMovimientos.map((mov) => (
                 <article key={mov.id} className="flex items-center justify-between gap-3 p-3">
-                  <div className="flex min-w-0 items-center gap-2"><TipoIcon tipo={mov.tipo} /><div className="min-w-0"><p className="truncate text-sm font-medium text-on-surface">{formatProductName(mov.productoNombre)}</p><p className="mt-0.5 font-body text-xs text-on-surface-variant">{formatFecha(mov.createdAt)}</p></div></div>
+                  <div className="flex min-w-0 items-center gap-2"><TipoIcon tipo={mov.tipo} /><div className="min-w-0"><p className="truncate text-sm font-medium text-on-surface">{formatMovementName(mov.productoNombre, mov.categoria)}</p><p className="mt-0.5 font-body text-xs text-on-surface-variant">{formatFecha(mov.createdAt)}</p></div></div>
                   <p className="shrink-0 text-right text-sm font-bold tabular-nums" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad.toLocaleString('es-AR')} {mov.categoria === 'droga' ? 'kg' : 'uds'}</p>
                 </article>
               ))}
@@ -174,7 +186,7 @@ export default function DashboardPage() {
                 {stats.ultimosMovimientos.length === 0 ? <tr><td colSpan={4} className="p-6 text-center font-body text-xs text-on-surface-variant">Sin movimientos registrados.</td></tr> : stats.ultimosMovimientos.map((mov) => (
                   <tr key={mov.id} className="group cursor-default border-b border-white/5 transition-colors duration-150 hover:bg-surface-container-highest">
                     <td className="whitespace-nowrap p-3 font-body text-on-surface-variant">{formatFecha(mov.createdAt)}</td>
-                    <td className="truncate p-3 text-on-surface" title={formatProductName(mov.productoNombre)}>{formatProductName(mov.productoNombre)}</td>
+                    <td className="truncate p-3 text-on-surface" title={formatMovementName(mov.productoNombre, mov.categoria)}>{formatMovementName(mov.productoNombre, mov.categoria)}</td>
                     <td className="p-3"><TipoIcon tipo={mov.tipo} showLabel /></td>
                     <td className="whitespace-nowrap p-3 text-right font-bold tabular-nums" style={{ color: mov.cantidad >= 0 ? 'var(--color-primary)' : 'var(--color-error)' }}>{mov.cantidad >= 0 ? '+' : ''}{mov.cantidad.toLocaleString('es-AR')} {mov.categoria === 'droga' ? 'kg' : 'uds'}</td>
                   </tr>
